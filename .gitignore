@@ -1,0 +1,24 @@
+# 登入憑證與密鑰（絕對不能上傳）
+.clasprc.json
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+client_secret*.json
+token*.json
+
+# 家人的遊戲存檔（從雲端硬碟「小園長存檔」下載下來的備份）
+小園長存檔/
+每日備份/
+
+# Claude Code 個人設定
+.claude/settings.local.json
+
+# 工具與系統自動產生的檔案
+node_modules/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*
