@@ -16,8 +16,10 @@
 - `更新紀錄.md`：每輪「這次改了什麼」的累積紀錄，最新的寫在最上面。
 
 ## 網址
-- **測試網址**（@HEAD，推送後立即生效，需用專案擁有者的 Google 帳號登入才能開）：（待填）
-- **正式網址**（家人用，部署 ID：待填）：（待填）
+- **測試網址**（@HEAD，推送後立即生效，需用專案擁有者＝專用帳號登入才能開）：
+  https://script.google.com/macros/s/AKfycbw-yl2t3nDm3TkFlH-Tkt-uSz4FLLkrVQAlgKtx_C8/dev
+- **正式網址**（家人用，部署 ID `AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F`）：
+  https://script.google.com/macros/s/AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F/exec
 
 ## 專用帳號
 - Apps Script 專案的擁有者是自動推送用的專用 Google 帳號（和小市長同一個）。
@@ -33,7 +35,7 @@
    ```
    clasp push                                   # 確認雲端是最新程式碼
    clasp create-version "版本說明"               # 建立新版本，記下版本號 N
-   clasp update-deployment <正式部署 ID> -V N -d "版本說明"
+   clasp update-deployment AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F -V N -d "版本說明"
    ```
    發布後用 `clasp list-deployments` 確認正式部署指到新版本，並在 git 打標籤 `v N`（例如 `git tag v3`），再 `git push --tags`。
 5. 使用者要「這次改了什麼」時：寫一段白話摘要（新功能、修正、對存檔的影響、發布狀態與版本號），加到 `更新紀錄.md` 最上面並 commit，同時直接貼在回覆裡讓使用者複製回 Chat。
