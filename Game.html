@@ -972,7 +972,7 @@ function adminDelete(p){
         return;
       }
       modal.hidden = true; toast(`已刪除「${p.name}」`);
-      if (SV.p && SV.p.id === p.id){ ADM.from = 'login'; accountGone(); admP.hidden = false; }   // 刪的是自己：這台登出，但後台留著
+      if (SV.p && SV.p.id === p.id){ ADM.from = 'login'; accountGone(); modal.hidden = true; }   // 刪的是自己：這台登出，後台留著，離開後台才看到登入畫面
       adminLoad();
     };
   });
