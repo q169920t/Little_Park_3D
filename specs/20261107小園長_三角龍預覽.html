@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>小園長｜恐龍外觀比較試驗</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#cfe0e8;font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif;color:#1d2a22}
+  #app{position:fixed;inset:0}
+  canvas{display:block;touch-action:none}
+  .chip{background:rgba(255,255,255,.82);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.12)}
+  #top{position:fixed;left:10px;right:10px;top:10px;display:flex;gap:8px;align-items:flex-start;justify-content:space-between;pointer-events:none}
+  #top>*{pointer-events:auto}
+  #tabs{display:flex;padding:3px;gap:3px}
+  #tabs button{border:0;background:transparent;padding:7px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#3b4a40}
+  #tabs button.on{background:#2f5d3a;color:#fff}
+  #stats{padding:6px 10px;font-size:12px;line-height:1.45;text-align:right;font-variant-numeric:tabular-nums}
+  #stats b{font-size:14px}
+  #bar{position:fixed;left:0;right:0;bottom:0;padding:10px 10px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none}
+  #bar .row{display:flex;gap:6px;overflow-x:auto;max-width:100%;padding:5px;pointer-events:auto;scrollbar-width:none}
+  #bar button{flex:0 0 auto;border:0;background:#fff;color:#24332a;font-size:13px;font-weight:600;padding:8px 11px;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+  #bar button.on{background:#2f5d3a;color:#fff}
+  #bar button.warn{background:#b8452f;color:#fff}
+  #status{font-size:12px;padding:5px 10px;pointer-events:auto}
+  #sheet{position:fixed;left:10px;right:10px;top:62px;max-width:440px;margin:auto;padding:14px 16px;font-size:14px;line-height:1.6;display:none;max-height:62vh;overflow:auto}
+  #sheet h3{margin:4px 0 6px;font-size:15px}
+  #sheet ul{margin:4px 0 10px;padding-left:20px}
+  #sheet .x{float:right;border:0;background:#eee;border-radius:8px;padding:3px 9px;font-size:13px}
+  #modelCard{position:fixed;left:10px;right:10px;top:62px;max-width:440px;margin:auto;padding:14px 16px;font-size:14px;line-height:1.6;display:none}
+  #modelCard label{display:inline-block;margin-top:8px;background:#2f5d3a;color:#fff;padding:9px 14px;border-radius:10px;font-weight:600}
+  #modelCard input{display:none}
+  #loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:15px;color:#2f5d3a}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="loading">正在生成恐龍…</div>
+
+<div id="top">
+  <div id="tabs" class="chip">
+    <button id="tabA" class="on">低多邊形</button>
+    <button id="tabB">平滑寫實</button>
+    <button id="tabInfo">說明</button>
+  </div>
+  <div id="stats" class="chip"><b id="fps">--</b> fps<br><span id="tris">--</span> 三角形</div>
+</div>
+
+<div id="sheet" class="chip">
+  <button class="x" id="sheetX">關閉</button>
+  <h3>這個試驗要看什麼</h3>
+  <ul>
+    <li><b>風格</b>：「低多邊形」是決定的電影感方向；「平滑寫實」是上一版，留著對照</li>
+    <li><b>動作</b>：腳會踩在高低不平的地上、尾巴擺動、轉頭、吃草咀嚼、受驚狂奔</li>
+    <li><b>手機效能</b>：右上角 fps 在手機上要穩定在 30 左右，玩 3 分鐘摸摸看手機會不會燙</li>
+  </ul>
+  <h3>兩種風格的差別</h3>
+  <ul>
+    <li><b>低多邊形</b>：用較少的面做出有稜有角的立體感，每個面顏色略有深淺，靠光影表現體積。面數少、比較省電，大量恐龍同時出現時比較跑得動</li>
+    <li><b>平滑寫實</b>：表面平滑、有鱗片凹凸貼圖，近看細節多，但面數和貼圖都比較吃效能</li>
+    <li>兩種都是同一套骨架和動作，只換外皮</li>
+  </ul>
+  <h3>操作</h3>
+  <ul>
+    <li>單指拖曳旋轉、雙指縮放平移</li>
+    <li>下方按鈕切換恐龍行為；「畫質」可切換高／省電</li>
+  </ul>
+</div>
+
+<div id="bar">
+  <div id="status" class="chip">自動模式：恐龍自己決定要做什麼</div>
+  <div class="row" id="rowA">
+    <button data-m="auto" class="on">自動</button>
+    <button data-m="walk">漫步</button>
+    <button data-m="graze">吃草</button>
+    <button data-m="idle">站著休息</button>
+    <button data-m="run" class="warn">嚇牠一下</button>
+    <button id="follow" class="on">鏡頭跟隨</button>
+    <button id="bones">顯示骨架</button>
+    <button id="qual">畫質：高</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const V3 = THREE.Vector3;
+const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+let high = !isMobile;
+
+// ---------- 亂數（固定種子，每次長得一樣） ----------
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rnd = mulberry32(20261106);
+const lerp = (a,b,t)=>a+(b-a)*t;
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const smooth = t=>t*t*(3-2*t);
+
+// ---------- 畫面 ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const FOG = new THREE.Color(0xd6e4e6);
+scene.fog = new THREE.Fog(FOG, 45, 150);
+const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 500);
+camera.position.set(11, 5.5, 12);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.maxPolarAngle = 1.48; controls.minDistance = 3.5; controls.maxDistance = 70;
+
+const sky = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), new THREE.ShaderMaterial({
+  side:THREE.BackSide, depthWrite:false, fog:false,
+  uniforms:{top:{value:new THREE.Color(0x5f97c9)}, bot:{value:FOG}},
+  vertexShader:'varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:'uniform vec3 top;uniform vec3 bot;varying vec3 vP;void main(){float h=clamp(vP.y*1.7+0.04,0.0,1.0);gl_FragColor=vec4(mix(bot,top,pow(h,0.8)),1.0);}'
+}));
+scene.add(sky);
+
+scene.add(new THREE.HemisphereLight(0xd4e8ff, 0x5e5034, 0.95));
+const sun = new THREE.DirectionalLight(0xfff0d2, 2.7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, {left:-13, right:13, top:13, bottom:-13, near:1, far:90});
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+scene.add(sun, sun.target);
+const SUNDIR = new V3(18, 30, 12);
+
+// ---------- 地形 ----------
+function H(x,z){
+  return 0.95*Math.sin(x*0.045+0.3)*Math.cos(z*0.04)
+       + 0.45*Math.sin(x*0.12+1.3)*Math.sin(z*0.1+0.4)
+       + 0.17*Math.sin(x*0.33+z*0.27)
+       + 0.07*Math.sin(x*0.85-z*0.7+2.0)
+       + 0.05*Math.sin(z*1.1+x*0.2);
+}
+function canvasTex(w,h,draw,rep){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;if(rep)t.repeat.set(rep[0],rep[1]);t.anisotropy=4;return t;}
+const groundTex = canvasTex(256,256,(g,w,h)=>{
+  g.fillStyle='#bdbdbd';g.fillRect(0,0,w,h);
+  for(let i=0;i<4000;i++){const v=150+rnd()*105|0;g.fillStyle=`rgba(${v},${v},${v},.5)`;g.fillRect(rnd()*w,rnd()*h,1+rnd()*3,1+rnd()*3);}
+  for(let i=0;i<500;i++){const v=90+rnd()*60|0;g.fillStyle=`rgba(${v},${v-8},${v-20},.35)`;g.beginPath();g.arc(rnd()*w,rnd()*h,1+rnd()*2.5,0,7);g.fill();}
+},[70,70]);
+groundTex.colorSpace = THREE.SRGBColorSpace;
+function buildGround(lp){
+  const S=200, N=lp?120:230;
+  const g = new THREE.PlaneGeometry(S,S,N,N); g.rotateX(-Math.PI/2);
+  const p=g.attributes.position, col=[];
+  const cG=new THREE.Color(lp?0x416b45:0x6a8b3c), cD=new THREE.Color(lp?0x8a9b62:0x9a8a52), cS=new THREE.Color(lp?0xa58c68:0x7d6747), c=new THREE.Color();
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i), z=p.getZ(i); p.setY(i,H(x,z));
+    const n = 0.5+0.5*Math.sin(x*0.19+Math.sin(z*0.13)*2)*Math.cos(z*0.17-x*0.05);
+    const m = 0.5+0.5*Math.sin(x*0.07-z*0.11+1.7);
+    c.copy(cG).lerp(cD, n*(lp?0.4:0.55)).lerp(cS, Math.max(0,m-0.72)*2.2); if(lp) c.multiplyScalar(0.78);
+    col.push(c.r,c.g,c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col,3));
+  let geo=g;
+  if(lp){ geo=g.toNonIndexed(); const cc=geo.attributes.color; const RJ=mulberry32(9);
+    for(let i=0;i<cc.count;i+=3){const j=0.93+RJ()*0.14; for(let q=0;q<3;q++) cc.setXYZ(i+q,cc.getX(i)*j,cc.getY(i)*j,cc.getZ(i)*j);} }
+  geo.computeVertexNormals();
+  const mat = lp ? new THREE.MeshStandardMaterial({vertexColors:true, flatShading:true, roughness:0.95})
+                 : new THREE.MeshStandardMaterial({vertexColors:true, map:groundTex, roughness:0.97});
+  const ground = new THREE.Mesh(geo, mat);
+  ground.receiveShadow = true; scene.add(ground); return ground;
+}
+const groundL = buildGround(true), groundS = buildGround(false); groundS.visible=false;
+
+// ---------- 草（會隨風搖） ----------
+const grassTime = {value:0};
+const GRASS_MAX = 16000;
+let grass;
+{
+  const gg = new THREE.BufferGeometry();
+  const w=0.035;
+  gg.setAttribute('position', new THREE.Float32BufferAttribute([-w,0,0, w,0,0, -w*0.7,0.45,0, w*0.7,0.45,0, 0,1,0.03],3));
+  gg.setAttribute('normal', new THREE.Float32BufferAttribute([0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0],3));
+  gg.setIndex([0,1,2, 1,3,2, 2,3,4]);
+  const gm = new THREE.MeshStandardMaterial({color:0xffffff, side:THREE.DoubleSide, roughness:1});
+  gm.onBeforeCompile = sh=>{
+    sh.uniforms.uTime = grassTime;
+    sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      `#include <begin_vertex>
+       float ph = instanceMatrix[3].x*0.35 + instanceMatrix[3].z*0.27;
+       float bend = position.y*position.y;
+       transformed.x += sin(uTime*1.6+ph)*0.13*bend;
+       transformed.z += cos(uTime*1.2+ph*1.3)*0.09*bend;`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>','#include <normal_fragment_begin>\n normal = normalize(vNormal);');
+  };
+  grass = new THREE.InstancedMesh(gg, gm, GRASS_MAX);
+  const m=new THREE.Matrix4(), q=new THREE.Quaternion(), s=new V3(), c=new THREE.Color();
+  for(let i=0;i<GRASS_MAX;i++){
+    const r=Math.sqrt(rnd())*34, a=rnd()*Math.PI*2, x=Math.cos(a)*r, z=Math.sin(a)*r;
+    q.setFromAxisAngle(new V3(0,1,0), rnd()*6.28);
+    const hgt = 0.18+rnd()*0.42; s.set(0.7+rnd()*0.7, hgt, 1);
+    m.compose(new V3(x,H(x,z)-0.02,z), q, s); grass.setMatrixAt(i,m);
+    c.setHSL(0.19+rnd()*0.07, 0.35+rnd()*0.2, 0.11+rnd()*0.08); grass.setColorAt(i,c);
+  }
+  grass.receiveShadow = true;
+  scene.add(grass);
+}
+
+// ---------- 樹、蕨類、石頭（史前植物） ----------
+function scatter(count, rMin, rMax){const out=[];for(let i=0;i<count;i++){const r=rMin+rnd()*(rMax-rMin),a=rnd()*6.283;out.push([Math.cos(a)*r,Math.sin(a)*r]);}return out;}
+{
+  const m=new THREE.Matrix4(), q=new THREE.Quaternion(), e=new THREE.Euler();
+  // 南洋杉型的樹
+  const trees = scatter(60, 32, 95);
+  const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18,0.35,1,7), new THREE.MeshStandardMaterial({color:0x5b4632, roughness:1}), trees.length);
+  const tiers = new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,8), new THREE.MeshStandardMaterial({color:0x2f4a26, roughness:0.95}), trees.length*5);
+  let k=0;
+  trees.forEach(([x,z],i)=>{
+    const h=9+rnd()*9, y=H(x,z);
+    m.compose(new V3(x,y+h/2,z), q.identity(), new V3(1,h,1)); trunk.setMatrixAt(i,m);
+    for(let t=0;t<5;t++){
+      const ty=y+h*0.45+t*(h*0.12), sc=(2.6-t*0.42)*(0.8+rnd()*0.4);
+      e.set(0,rnd()*6,0); q.setFromEuler(e);
+      m.compose(new V3(x,ty,z), q, new V3(sc,1.3,sc)); tiers.setMatrixAt(k++,m);
+    }
+  });
+  trunk.castShadow=tiers.castShadow=true; scene.add(trunk,tiers);
+  // 蕨類叢
+  const ferns = scatter(55, 7, 33);
+  const leafGeo = new THREE.ConeGeometry(0.12, 1.5, 4); leafGeo.translate(0,0.75,0);
+  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({color:0x4f7330, roughness:0.9}), ferns.length*9);
+  k=0;
+  ferns.forEach(([x,z])=>{const y=H(x,z), sc=0.6+rnd()*0.8;
+    for(let j=0;j<9;j++){ e.set(0.9+rnd()*0.35, j/9*6.283+rnd()*0.3, 0, 'YXZ'); q.setFromEuler(e);
+      m.compose(new V3(x,y,z), q, new V3(sc*(1+rnd()*0.5),sc,sc*0.35)); leaves.setMatrixAt(k++,m);}});
+  leaves.castShadow=true; scene.add(leaves);
+  // 石頭
+  const rockGeo = new THREE.IcosahedronGeometry(1,1);
+  {const p=rockGeo.attributes.position; for(let i=0;i<p.count;i++){const f=0.75+rnd()*0.45; p.setXYZ(i,p.getX(i)*f,p.getY(i)*f*0.7,p.getZ(i)*f);} rockGeo.computeVertexNormals();}
+  const rocksPos = scatter(26, 6, 40);
+  const rocks = new THREE.InstancedMesh(rockGeo, new THREE.MeshStandardMaterial({color:0x8a8478, roughness:0.95, flatShading:true}), rocksPos.length);
+  rocksPos.forEach(([x,z],i)=>{const s=0.3+rnd()*1.1; e.set(rnd(),rnd()*6,rnd()); q.setFromEuler(e); m.compose(new V3(x,H(x,z)+s*0.15,z), q, new V3(s,s,s)); rocks.setMatrixAt(i,m);});
+  rocks.castShadow=true; rocks.receiveShadow=true; scene.add(rocks);
+}
+
+// ---------- 恐龍皮膚（程式產生鱗片） ----------
+function skinTextures(gradient){
+  const W=1024, Hh=512;
+  const R = mulberry32(gradient?7:11);
+  const c=document.createElement('canvas'); c.width=W; c.height=Hh; const g=c.getContext('2d');
+  const b=document.createElement('canvas'); b.width=W; b.height=Hh; const gb=b.getContext('2d');
+  const top=[84,86,54], side=[136,126,86], belly=[190,174,134];
+  for(let y=0;y<Hh;y++){
+    const s = gradient ? Math.sin(y/Hh*Math.PI*2) : 0.25;
+    let col = s>=0 ? side.map((v,i)=>lerp(v,top[i],Math.pow(s,0.8))) : side.map((v,i)=>lerp(v,belly[i],Math.min(1,-s*1.4)));
+    g.fillStyle=`rgb(${col.map(Math.round).join(',')})`; g.fillRect(0,y,W,1);
+  }
+  gb.fillStyle='#7a7a7a'; gb.fillRect(0,0,W,Hh);
+  const wrapDraw=(fn,x,y,r)=>{fn(x,y);if(x<r)fn(x+W,y);if(x>W-r)fn(x-W,y);};
+  // 迷彩斑塊（背上）
+  for(let i=0;i<80;i++){
+    const x=R()*W, y = gradient ? Hh*(0.08+R()*0.36) : R()*Hh;
+    const rx=25+R()*80, ry=8+R()*22;
+    wrapDraw((xx,yy)=>{g.fillStyle='rgba(38,34,20,0.22)';g.beginPath();g.ellipse(xx,yy,rx,ry,R()*0.6-0.3,0,7);g.fill();},x,y,rx);
+  }
+  // 小鱗片
+  for(let i=0;i<11000;i++){
+    const x=R()*W, y=R()*Hh, r=3.5+R()*5;
+    const sh=(R()-0.5);
+    wrapDraw((xx,yy)=>{
+      g.fillStyle = sh>0 ? `rgba(255,245,220,${sh*0.16})` : `rgba(20,16,8,${-sh*0.3})`;
+      g.beginPath(); g.arc(xx,yy,r,0,7); g.fill();
+      const gr=gb.createRadialGradient(xx-r*0.25,yy-r*0.25,0,xx,yy,r);
+      gr.addColorStop(0,'#d0d0d0'); gr.addColorStop(0.7,'#9a9a9a'); gr.addColorStop(1,'#5a5a5a');
+      gb.fillStyle=gr; gb.beginPath(); gb.arc(xx,yy,r,0,7); gb.fill();
+    },x,y,r);
+  }
+  // 大顆凸起鱗（像真的三角龍皮膚化石）
+  for(let i=0;i<650;i++){
+    const x=R()*W, y=R()*Hh, r=9+R()*9;
+    wrapDraw((xx,yy)=>{
+      g.strokeStyle='rgba(25,20,10,0.35)'; g.lineWidth=1.5; g.fillStyle='rgba(255,240,210,0.07)';
+      g.beginPath(); g.arc(xx,yy,r,0,7); g.fill(); g.stroke();
+      const gr=gb.createRadialGradient(xx-r*0.3,yy-r*0.3,0,xx,yy,r);
+      gr.addColorStop(0,'#ffffff'); gr.addColorStop(0.55,'#b5b5b5'); gr.addColorStop(1,'#404040');
+      gb.fillStyle=gr; gb.beginPath(); gb.arc(xx,yy,r,0,7); gb.fill();
+    },x,y,r);
+  }
+  const map=new THREE.CanvasTexture(c), bump=new THREE.CanvasTexture(b);
+  for(const t of [map,bump]){t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;}
+  map.colorSpace=THREE.SRGBColorSpace;
+  return {map,bump};
+}
+const limbTex = skinTextures(false);
+const bodyTex = {map:limbTex.map.clone(), bump:limbTex.bump.clone()};
+bodyTex.map.repeat.set(1,1); bodyTex.bump.repeat.set(1,1);
+limbTex.map.repeat.set(2.5,1.2); limbTex.bump.repeat.set(2.5,1.2);
+const bodyMat = new THREE.MeshStandardMaterial({vertexColors:true, map:bodyTex.map, bumpMap:bodyTex.bump, bumpScale:3, roughness:0.82});
+const limbMat = new THREE.MeshStandardMaterial({map:limbTex.map, bumpMap:limbTex.bump, bumpScale:3, roughness:0.85});
+const frillMat = new THREE.MeshStandardMaterial({map:limbTex.map, bumpMap:limbTex.bump, bumpScale:2, roughness:0.8, color:0xd9b08a});
+const hornMat = new THREE.MeshStandardMaterial({color:0xd9ccae, roughness:0.45});
+const beakMat = new THREE.MeshStandardMaterial({color:0x2b2620, roughness:0.4});
+const nailMat = new THREE.MeshStandardMaterial({color:0x4a4236, roughness:0.5});
+const knobMat = new THREE.MeshStandardMaterial({color:0xa98a66, roughness:0.7});
+const eyeMat = new THREE.MeshStandardMaterial({color:0x140f08, roughness:0.08});
+const SM = {body:bodyMat, limb:limbMat, frill:frillMat, horn:hornMat, beak:beakMat, nail:nailMat, knob:knobMat, eye:eyeMat};
+const fm=(c,r)=>new THREE.MeshStandardMaterial({color:c, roughness:r??0.9, flatShading:true});
+const LM = {body:new THREE.MeshStandardMaterial({vertexColors:true, color:0x8a7f57, roughness:0.88, flatShading:true}),
+  limb:fm(0x7a7150), frill:fm(0xa67a58,0.85), horn:fm(0xdccfae,0.55), beak:fm(0x2b2620,0.5), nail:fm(0x4a4236,0.6), knob:fm(0x9c7c5a), eye:fm(0x140f08,0.1)};
+
+// ---------- 程式畫的三角龍 ----------
+function buildTriceratops(lp){
+  const MT = lp?LM:SM, sg=(n)=>Math.max(4,Math.round(n*(lp?0.42:1)));
+  const root = new THREE.Group();   // 位置、方向
+  const body = new THREE.Group();   // 身體（會俯仰、上下起伏）
+  root.add(body);
+
+  // 脊椎曲線上的骨頭位置：尾巴尖 → 脖子
+  const P = [[-4.7,0.85],[-3.9,1.12],[-3.0,1.45],[-2.0,1.82],[-1.0,2.08],[0,2.18],[1.0,2.13],[2.0,1.96],[2.8,1.77],[3.45,1.63]];
+  const names=['t5','t4','t3','t2','t1','pelvis','s1','s2','s3','n1'];
+  const B={}; names.forEach(n=>B[n]=new THREE.Bone());
+  const at=(n)=>P[names.indexOf(n)];
+  const link=(child,parent)=>{const c=at(child),p=at(parent);B[child].position.set(c[0]-p[0],c[1]-p[1],0);B[parent].add(B[child]);};
+  B.pelvis.position.set(0,2.18,0);
+  link('s1','pelvis');link('s2','s1');link('s3','s2');link('n1','s3');
+  link('t1','pelvis');link('t2','t1');link('t3','t2');link('t4','t3');link('t5','t4');
+  B.head=new THREE.Bone(); B.head.position.set(0.5,-0.06,0); B.n1.add(B.head);
+  const chain = names.map(n=>B[n]);
+
+  // 身體外皮（可隨骨頭彎曲）
+  const prof=[[-4.7,0.05,0.04,0],[-3.9,0.18,0.15,0],[-3.0,0.34,0.28,0],[-2.0,0.57,0.47,-0.02],[-1.0,0.87,0.74,-0.08],[0,1.0,0.88,-0.13],[1.0,1.0,0.95,-0.2],[2.0,0.9,0.88,-0.18],[2.8,0.72,0.7,-0.1],[3.45,0.47,0.45,-0.04]];
+  const profAt=x=>{for(let i=0;i<prof.length-1;i++){const a=prof[i],b=prof[i+1];if(x<=b[0]||i===prof.length-2){const t=clamp((x-a[0])/(b[0]-a[0]),0,1),s=smooth(t);return[lerp(a[1],b[1],s),lerp(a[2],b[2],s),lerp(a[3],b[3],s)];}}};
+  const curve = new THREE.CatmullRomCurve3(P.map(p=>new V3(p[0],p[1],0)));
+  const NR=lp?36:96, M=lp?11:30, pos=[], uv=[], si=[], sw=[], idx=[], vc=[]; let arc=0; const prevC=new V3();
+  const side=new V3(0,0,1);
+  for(let i=0;i<NR;i++){
+    const t=i/(NR-1), C=curve.getPointAt(t), T=curve.getTangentAt(t);
+    const up=new V3().crossVectors(side,T).normalize();
+    const [ry,rz,yo]=profAt(C.x);
+    if(i>0) arc+=C.distanceTo(prevC); prevC.copy(C);
+    // 這一圈屬於哪兩根骨頭
+    let k=0; while(k<P.length-2 && C.x>P[k+1][0]) k++;
+    const w=clamp((C.x-P[k][0])/(P[k+1][0]-P[k][0]),0,1);
+    for(let j=0;j<=M;j++){
+      const a=j/M*Math.PI*2, sy=Math.sin(a), cz=Math.cos(a);
+      let yy=ry*sy; if(sy<0) yy*=1.07;
+      const ridge = sy>0 ? Math.pow(sy,12)*0.05*ry : 0;
+      const zz = rz*cz*(1-0.06*sy*sy);
+      const v=C.clone().addScaledVector(up,yy+yo+ridge).addScaledVector(side,zz);
+      pos.push(v.x,v.y,v.z); uv.push(arc/1.1, j/M*6);
+      // 背部深、側面中、肚子淺（像真實動物的反蔭蔽色）
+      const band = sy>0.15 ? 0.88+0.12*Math.sin(C.x*4.3+Math.sin(C.x*1.7)) : 1;
+      const tone = (sy>=0 ? lerp(1.0,0.68,Math.pow(sy,0.7)) : 1.0)*band;
+      const bel = sy<0 ? Math.min(1,-sy*1.5) : 0;
+      vc.push(tone*lerp(1,1.45,bel), tone*lerp(1,1.42,bel), tone*lerp(1,1.6,bel));
+      si.push(k,k+1,0,0); sw.push(1-w,w,0,0);
+    }
+  }
+  for(let i=0;i<NR-1;i++)for(let j=0;j<M;j++){const a=i*(M+1)+j,b=a+M+1;idx.push(a,b,a+1,b,b+1,a+1);}
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  g.setAttribute('color',new THREE.Float32BufferAttribute(vc,3));
+  g.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(si,4));
+  g.setAttribute('skinWeight',new THREE.Float32BufferAttribute(sw,4));
+  g.setIndex(idx); g.computeVertexNormals();
+  let gg=g;
+  if(lp){ gg=g.toNonIndexed(); const c=gg.attributes.color; const RJ=mulberry32(5);
+    for(let i=0;i<c.count;i+=3){const j=0.9+RJ()*0.2; for(let q=0;q<3;q++) c.setXYZ(i+q,c.getX(i+q)*j,c.getY(i+q)*j,c.getZ(i+q)*j);} gg.computeVertexNormals(); }
+  const skin=new THREE.SkinnedMesh(gg, MT.body);
+  skin.add(B.pelvis); body.add(skin);
+  skin.updateMatrixWorld(true);
+  skin.bind(new THREE.Skeleton([...chain, B.head]));
+  skin.castShadow=true; skin.receiveShadow=true; skin.frustumCulled=false;
+
+  // ---- 頭 ----
+  const head=new THREE.Group(); B.head.add(head);
+  const add=(geo,mat,x,y,z,parent=head)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=true;parent.add(m);return m;};
+  const skull=add(new THREE.SphereGeometry(1,sg(28),sg(20)),MT.limb,0.42,-0.08,0); skull.scale.set(0.72,0.5,0.4);
+  const snout=add(new THREE.SphereGeometry(1,sg(24),sg(16)),MT.limb,0.95,-0.27,0); snout.scale.set(0.55,0.3,0.25); snout.rotation.z=-0.45;
+  const beakG=new THREE.ConeGeometry(0.15,0.42,sg(16)); beakG.rotateZ(-Math.PI/2);
+  const beak=add(beakG,MT.beak,1.42,-0.52,0); beak.rotation.z=-0.55; beak.scale.set(1,1,0.75);
+  // 下顎（吃草時咀嚼）
+  const jaw=new THREE.Group(); jaw.position.set(0.3,-0.32,0); head.add(jaw);
+  const jawM=add(new THREE.SphereGeometry(1,sg(20),sg(12)),MT.limb,0.45,-0.05,0,jaw); jawM.scale.set(0.62,0.17,0.28); jawM.rotation.z=-0.45;
+  const lbG=new THREE.ConeGeometry(0.1,0.3,sg(12)); lbG.rotateZ(-Math.PI/2);
+  const lb=add(lbG,MT.beak,0.98,-0.36,0,jaw); lb.rotation.z=-0.7; lb.scale.set(1,0.8,0.8);
+  // 眼睛
+  for(const s of [1,-1]){add(new THREE.SphereGeometry(0.065,sg(12),sg(10)),MT.eye,0.66,0.06,s*0.3);
+    const brow=add(new THREE.SphereGeometry(1,sg(14),sg(10)),MT.limb,0.62,0.13,s*0.27); brow.scale.set(0.14,0.06,0.09);}
+  // 角
+  const hornG=new THREE.ConeGeometry(0.1,1.05,sg(14)); hornG.translate(0,0.52,0);
+  for(const s of [1,-1]){const h=add(hornG,MT.horn,0.5,0.2,s*0.2); h.rotation.set(s*-0.18,0,-1.02);
+    const base=add(new THREE.SphereGeometry(0.13,sg(12),sg(10)),MT.limb,0.5,0.2,s*0.2);}
+  const nG=new THREE.ConeGeometry(0.08,0.32,sg(12)); nG.translate(0,0.16,0);
+  const nh=add(nG,MT.horn,1.12,-0.06,0); nh.rotation.z=-0.55;
+  // 頸盾：一片往後上方翹起的淺碟形骨板，邊緣一圈小骨突
+  {
+    const tilt=new THREE.Group(); tilt.position.set(0.05,0.3,0); tilt.rotation.z=2.3; head.add(tilt);
+    const TH=1.05;
+    const dg=new THREE.SphereGeometry(1,sg(40),sg(14),0,Math.PI*2,0,TH);
+    const ig=dg.clone(); {const ix=ig.index.array; for(let i=0;i<ix.length;i+=3){const t=ix[i];ix[i]=ix[i+2];ix[i+2]=t;} const n=ig.attributes.normal; for(let i=0;i<n.count;i++) n.setXYZ(i,-n.getX(i),-n.getY(i),-n.getZ(i));}
+    const dome=new THREE.Mesh(dg,MT.frill);
+    dome.add(new THREE.Mesh(ig,MT.frill));
+    dome.scale.set(1.18,0.3,1.32); dome.position.y=-0.32*Math.cos(TH)+0.02; dome.castShadow=true; tilt.add(dome);
+    const knobG=new THREE.ConeGeometry(0.06,0.13,sg(8));
+    for(let i=0;i<22;i++){
+      const ph=i/22*Math.PI*2;
+      const x=Math.sin(TH)*Math.cos(ph)*1.18, z=Math.sin(TH)*Math.sin(ph)*1.32;
+      const kn=new THREE.Mesh(knobG,MT.knob); kn.position.set(x*1.02,dome.position.y+0.3*Math.cos(TH)-0.01,z*1.02);
+      kn.lookAt(new V3(x*3,kn.position.y,z*3)); kn.rotateX(Math.PI/2); kn.castShadow=true; tilt.add(kn);
+    }
+  }
+
+  // ---- 四條腿（用 IK：先決定腳踩哪裡，再自動算膝蓋） ----
+  const lathe=(pr,len)=>{const pts=pr.slice().reverse().map(([f,r])=>new THREE.Vector2(r,-f*len));return new THREE.LatheGeometry(pts,sg(16));};
+  const mk=(geo,mat)=>{const m=new THREE.Mesh(geo,mat);m.castShadow=true;m.receiveShadow=true;root.add(m);return m;};
+  const legs=[];
+  const defs=[
+    {n:'LH', hind:true, s:1}, {n:'LF', hind:false, s:1}, {n:'RH', hind:true, s:-1}, {n:'RF', hind:false, s:-1}
+  ];
+  for(const d of defs){
+    const L = d.hind ? {l1:1.0,l2:0.95, off:new V3(0.1,-0.45,0.6*d.s), rest:new V3(0.2,0,0.74*d.s), bone:B.pelvis, pole:new V3(1,0,0.12*d.s),
+                        up:[[0,0.32],[0.07,0.47],[0.35,0.44],[0.72,0.31],[1,0.22]], lo:[[0,0.22],[0.3,0.21],[0.75,0.18],[1,0.16]], toes:3}
+                     : {l1:0.75,l2:0.68, off:new V3(0.05,-0.5,0.62*d.s), rest:new V3(2.9,0,0.84*d.s), bone:B.s3, pole:new V3(-1,0,0.4*d.s),
+                        up:[[0,0.28],[0.1,0.33],[0.5,0.27],[1,0.19]], lo:[[0,0.19],[0.4,0.18],[1,0.14]], toes:5};
+    const upper=mk(lathe(L.up,L.l1),MT.limb); upper.scale.x=1.12;
+    const lower=mk(lathe(L.lo,L.l2),MT.limb);
+    const knee=mk(new THREE.SphereGeometry(L.up.at(-1)[1]*1.02,14,10),MT.limb);
+    const foot=new THREE.Group(); root.add(foot);
+    const padR=d.hind?0.24:0.2;
+    const pad=new THREE.Mesh(new THREE.CylinderGeometry(L.lo.at(-1)[1]*1.05,padR,0.24,sg(16)),MT.limb); pad.position.y=-0.09; pad.castShadow=true; foot.add(pad);
+    for(let t=0;t<L.toes;t++){const a=lerp(-0.7,0.7,L.toes===1?0.5:t/(L.toes-1));
+      const toe=new THREE.Mesh(new THREE.SphereGeometry(1,sg(10),sg(8)),MT.nail); toe.scale.set(0.09,0.06,0.07);
+      toe.position.set(Math.cos(a)*padR*0.95,-0.17,Math.sin(a)*padR*0.95); toe.castShadow=true; foot.add(toe);}
+    legs.push({...d,...L,upper,lower,knee,foot, planted:new V3(), sw:false, t:0, dur:0.4, start:new V3(), target:new V3(), prevLp:0, lift:0.3});
+  }
+
+  return {root, body, B, jaw, legs, skin};
+}
+
+const dinoL = buildTriceratops(true), dinoS = buildTriceratops(false);
+let dino = dinoL;
+scene.add(dinoL.root, dinoS.root); dinoS.root.visible=false;
+for(const d of [dinoL,dinoS]){ d.helper=new THREE.SkeletonHelper(d.skin); d.helper.visible=false; scene.add(d.helper); }
+
+// ---------- 走路與行為 ----------
+const st = {x:0, z:0, heading:0.6, speed:0, turn:0, phi:0, mode:'auto', state:'idle', timer:2.5,
+            tx:0, tz:0, graze:0, alert:0, lookYaw:0, lookPitch:0, lookT:0, time:0};
+const WALK_OFF=[0,0.25,0.5,0.75], RUN_OFF=[0,0.55,0.5,0.05]; // LH LF RH RF
+const tmp=new V3(), tmp2=new V3(), m4=new THREE.Matrix4();
+
+function restWorld(leg, out){ out.copy(leg.rest); dino.root.localToWorld(out); out.y=H(out.x,out.z)+0.2; return out; }
+function pickWander(){
+  for(let i=0;i<20;i++){
+    const a=Math.random()*6.283, r=6+Math.random()*14;
+    const x=st.x+Math.cos(a)*r, z=st.z+Math.sin(a)*r;
+    if(x*x+z*z<24*24){st.tx=x;st.tz=z;return;}
+  }
+  st.tx=0; st.tz=0;
+}
+function setState(s){
+  st.state=s;
+  if(s==='walk'){pickWander(); st.timer=20;}
+  if(s==='graze') st.timer=7+Math.random()*6;
+  if(s==='idle') st.timer=st.mode==='idle'?1e9:3+Math.random()*4;
+  if(s==='run'){
+    // 往遠離鏡頭的方向逃
+    const dx=st.x-camera.position.x, dz=st.z-camera.position.z, l=Math.hypot(dx,dz)||1;
+    let x=st.x+dx/l*30, z=st.z+dz/l*30; const r=Math.hypot(x,z);
+    if(r>24){x=x/r*24; z=z/r*24;}
+    if(Math.hypot(x-st.x,z-st.z)<10){x=-st.x*0.8+dz/l*12; z=-st.z*0.8-dx/l*12;}
+    st.tx=x; st.tz=z; st.timer=6;
+  }
+}
+const statusText={auto:'自動模式：恐龍自己決定要做什麼',walk:'漫步中：注意腳掌會貼著高低不平的地面',graze:'吃草：低頭、下顎咀嚼',idle:'站著休息：呼吸起伏、四處張望',run:'受到驚嚇！狂奔逃離鏡頭'};
+function autoNext(){ const r=Math.random(); setState(r<0.45?'walk':r<0.8?'graze':'idle'); }
+
+function updateDino(dt){
+  st.time+=dt; st.timer-=dt;
+  const dist=Math.hypot(st.tx-st.x, st.tz-st.z);
+  let targetSpeed=0;
+  if(st.state==='run'){ targetSpeed=4.6; if(st.timer<0||dist<2){ setState('walk'); } }
+  else if(st.state==='walk'){ targetSpeed=dist<3?0.9:1.5; if(dist<1.6||st.timer<0){ st.mode==='walk'?setState('walk'):st.mode==='auto'?autoNext():setState(st.mode); } }
+  else if(st.timer<0){ st.mode==='auto'?autoNext():setState(st.state); }
+  if(st.state==='run'||st.state==='walk'){
+    const desired=Math.atan2(-(st.tz-st.z), st.tx-st.x);
+    let d=desired-st.heading; d=Math.atan2(Math.sin(d),Math.cos(d));
+    const maxT=(st.state==='run'?1.1:0.6)*clamp(st.speed/0.7+0.25,0,1);
+    st.turn=lerp(st.turn, clamp(d*1.6,-maxT,maxT), Math.min(1,dt*3));
+  } else st.turn=lerp(st.turn,0,Math.min(1,dt*3));
+  // 剛起步時先轉向
+  st.heading+=st.turn*dt;
+  const acc = targetSpeed>st.speed ? (st.state==='run'?2.2:0.8) : 1.4;
+  st.speed+=clamp(targetSpeed-st.speed,-acc*dt,acc*dt);
+  const fx=Math.cos(st.heading), fz=-Math.sin(st.heading);
+  st.x+=fx*st.speed*dt; st.z+=fz*st.speed*dt;
+  const vel=tmp2.set(fx*st.speed,0,fz*st.speed);
+
+  const R=dino.root;
+  R.rotation.y=st.heading;
+  // 地面高度與身體傾斜
+  const hx=(lx,lz)=>{tmp.set(lx,0,lz);R.localToWorld(tmp);return H(tmp.x,tmp.z);};
+  R.position.set(st.x,0,st.z); R.updateMatrixWorld();
+  const hF=(hx(2.9,0.8)+hx(2.9,-0.8))/2, hB=(hx(0.2,0.75)+hx(0.2,-0.75))/2;
+  const hL=(hx(0.2,0.75)+hx(2.9,0.8))/2, hR=(hx(0.2,-0.75)+hx(2.9,-0.8))/2;
+  R.position.y=hB*0.62+hF*0.38;
+  const k=clamp((st.speed-1.6)/2.4,0,1);
+  const gaitBob = st.speed>0.25 ? lerp(0.035*Math.sin(st.phi*Math.PI*4), 0.11*Math.abs(Math.sin(st.phi*Math.PI*2))-0.06, k) : 0;
+  const breathe = Math.sin(st.time*1.5)*0.012;
+  dino.body.position.y = gaitBob - st.graze*0.12 + breathe*0.5;
+  dino.body.rotation.z = Math.atan2(hF-hB,2.7) - st.graze*0.05 + (st.state==='run'?-0.03:0);
+  dino.body.rotation.x = Math.atan2(hR-hL,1.6)*0.6 + (st.speed>0.25? Math.sin(st.phi*Math.PI*2)*0.015:0);
+
+  // 脊椎、尾巴、脖子、頭
+  const B=dino.B;
+  st.graze=lerp(st.graze, st.state==='graze'?1:0, Math.min(1,dt*1.5));
+  st.alert=lerp(st.alert, st.state==='run'?1:0, Math.min(1,dt*(st.state==='run'?6:0.6)));
+  st.lookT-=dt;
+  if(st.lookT<0){ st.lookT=1.5+Math.random()*3; st.lookYaw=(st.state==='idle')?(Math.random()-0.5)*1.2:(Math.random()-0.5)*0.3; st.lookPitch=(Math.random()-0.5)*0.25; }
+  const lookYaw = st.state==='run' ? 0 : st.lookYaw;
+  B.s1.rotation.y=lerp(B.s1.rotation.y, st.turn*0.06, 0.1);
+  B.s2.rotation.y=lerp(B.s2.rotation.y, st.turn*0.08, 0.1);
+  B.s3.rotation.y=lerp(B.s3.rotation.y, st.turn*0.08, 0.1);
+  B.s1.scale.set(1,1+breathe,1+breathe);
+  B.s3.rotation.z = -0.08*st.graze;
+  B.n1.rotation.z = lerp(B.n1.rotation.z, -0.7*st.graze + 0.22*st.alert + st.lookPitch*(1-st.graze)*0.5, Math.min(1,dt*3));
+  B.head.rotation.z = lerp(B.head.rotation.z, -0.6*st.graze + 0.12*st.alert + Math.sin(st.time*0.9)*0.02, Math.min(1,dt*3));
+  B.n1.rotation.y = lerp(B.n1.rotation.y, lookYaw*0.55 + st.turn*0.25, Math.min(1,dt*2));
+  B.head.rotation.y = lerp(B.head.rotation.y, lookYaw*0.45 + (st.graze>0.5?Math.sin(st.time*0.7)*0.25:0), Math.min(1,dt*2));
+  dino.jaw.rotation.z = st.graze>0.6 ? -0.13*(0.5+0.5*Math.sin(st.time*7)) : lerp(dino.jaw.rotation.z, st.alert*-0.05, 0.1);
+  const tail=[B.t1,B.t2,B.t3,B.t4,B.t5];
+  tail.forEach((b,i)=>{
+    const sway = st.speed>0.25 ? lerp(0.06,0.035,k)*Math.sin(st.phi*Math.PI*2 - i*0.55) : 0.045*Math.sin(st.time*0.8 - i*0.6);
+    b.rotation.y = lerp(b.rotation.y, sway - st.turn*(0.06+i*0.03), Math.min(1,dt*4));
+    b.rotation.z = lerp(b.rotation.z, (i===0?0.03:0.015) - st.alert*0.05, Math.min(1,dt*2));
+  });
+  R.updateMatrixWorld(true);
+
+  // 四隻腳
+  const swingFrac=lerp(0.36,0.5,k), stride=lerp(1.5,2.6,k), lift=lerp(0.3,0.5,k);
+  const moving = st.speed>0.25;
+  const f = st.speed/stride;
+  if(moving) st.phi=(st.phi+dt*f)%1;
+  let anySw=dino.legs.some(l=>l.sw);
+  const legs=dino.legs;
+  legs.forEach((leg,i)=>{
+    const off=lerp(WALK_OFF[i],RUN_OFF[i],k);
+    const lp=(st.phi+off)%1;
+    if(moving && !leg.sw && lp<leg.prevLp){ // 這隻腳該抬起來了
+      leg.sw=true; leg.t=0; leg.dur=swingFrac/f; leg.start.copy(leg.planted); leg.lift=lift; leg.mode='gait';
+    }
+    leg.prevLp=lp;
+  });
+  if(!moving && !anySw){ // 停下來後把腳站好
+    let worst=null, wd=0.2;
+    for(const leg of legs){ const d=restWorld(leg,tmp).distanceTo(leg.planted); if(d>wd){wd=d;worst=leg;} }
+    if(worst){ worst.sw=true; worst.t=0; worst.dur=0.5; worst.start.copy(worst.planted); worst.lift=0.18; worst.mode='settle'; }
+  }
+  for(const leg of legs){
+    if(leg.sw){
+      leg.t+=dt/leg.dur;
+      if(leg.t<0.75){ // 落地點一路修正（轉彎時也踩得準）
+        restWorld(leg, leg.target);
+        if(leg.mode==='gait'){ const stance=(1-swingFrac)/Math.max(f,0.05); leg.target.addScaledVector(vel, leg.dur*(1-leg.t)+stance*0.5); }
+        leg.target.y=H(leg.target.x,leg.target.z)+0.2;
+      }
+      const t=Math.min(1,leg.t), e=smooth(t);
+      leg.planted.lerpVectors(leg.start, leg.target, e);
+      leg.planted.y += Math.sin(Math.PI*t)*leg.lift;
+      if(leg.t>=1){ leg.sw=false; leg.planted.copy(leg.target); }
+    }
+    // IK：髖關節 → 膝 → 腳
+    const A=tmp.copy(leg.off); leg.bone.localToWorld(A); R.worldToLocal(A);
+    const Cw=leg.planted.clone(); const C=R.worldToLocal(Cw);
+    const a=leg.l1, b=leg.l2; const D=C.clone().sub(A); let d=D.length();
+    const dmax=a+b-0.03, dmin=Math.abs(a-b)+0.1;
+    if(d>dmax){D.multiplyScalar(dmax/d); d=dmax; C.copy(A).add(D);}
+    if(d<dmin){D.multiplyScalar(dmin/d); d=dmin; C.copy(A).add(D);}
+    const dir=D.divideScalar(d);
+    const cosA=clamp((a*a+d*d-b*b)/(2*a*d),-1,1), sinA=Math.sqrt(1-cosA*cosA);
+    const pole=leg.pole.clone(); pole.addScaledVector(dir,-pole.dot(dir)).normalize();
+    const K=A.clone().addScaledVector(dir,a*cosA).addScaledVector(pole,a*sinA);
+    orient(leg.upper,A,K); orient(leg.lower,K,C);
+    leg.knee.position.copy(K);
+    leg.foot.position.copy(C);
+    leg.foot.rotation.set(0,0, leg.sw? -Math.sin(Math.PI*Math.min(1,leg.t))*0.35 : 0);
+  }
+}
+const _X=new V3(), _Y=new V3(), _Z=new V3(), _Z0=new V3(0,0,1);
+function orient(obj,P,Q){
+  _Y.subVectors(P,Q).normalize(); _X.crossVectors(_Y,_Z0).normalize(); _Z.crossVectors(_X,_Y);
+  m4.makeBasis(_X,_Y,_Z); obj.quaternion.setFromRotationMatrix(m4); obj.position.copy(P);
+}
+
+// 初始站姿
+function placeDino(){ dino.root.position.set(st.x,H(st.x,st.z),st.z); dino.root.rotation.y=st.heading; dino.root.updateMatrixWorld(true);
+  dino.legs.forEach(l=>{restWorld(l,l.planted); l.sw=false;}); }
+placeDino();
+
+// ---------- 介面 ----------
+let tab='A', follow=true;
+const $=id=>document.getElementById(id);
+const status=$('status');
+function setTab(t){
+  tab=t; $('tabA').classList.toggle('on',t==='A'); $('tabB').classList.toggle('on',t==='B');
+  const nd = t==='A'?dinoL:dinoS;
+  if(nd!==dino){ dino.root.visible=false; dino.helper.visible=false; dino=nd; dino.root.visible=true; placeDino(); }
+  groundL.visible = t==='A'; groundS.visible = t!=='A';
+  dino.helper.visible = $('bones').classList.contains('on'); setBones();
+  $('sheet').style.display='none';
+}
+$('tabA').onclick=()=>setTab('A');
+$('tabB').onclick=()=>setTab('B');
+$('tabInfo').onclick=()=>{const s=$('sheet');s.style.display=s.style.display==='block'?'none':'block';};
+$('sheetX').onclick=()=>$('sheet').style.display='none';
+document.querySelectorAll('#rowA button[data-m]').forEach(b=>b.onclick=()=>{
+  const m=b.dataset.m;
+  document.querySelectorAll('#rowA button[data-m]').forEach(x=>x.classList.toggle('on',x===b && m!=='run'));
+  if(m==='run'){ setState('run'); status.textContent=statusText.run; return; }
+  st.mode=m; status.textContent=statusText[m];
+  if(m==='auto') autoNext(); else setState(m);
+});
+$('follow').onclick=()=>{follow=!follow;$('follow').classList.toggle('on',follow);};
+function setBones(){const on=$('bones').classList.contains('on'); for(const d of [dinoL,dinoS]){const m=d.skin.material; m.transparent=on; m.opacity=on?0.35:1; m.depthWrite=!on; m.needsUpdate=true; d.helper.visible=on&&d===dino;}}
+$('bones').onclick=()=>{$('bones').classList.toggle('on'); setBones();};
+function applyQuality(){
+  renderer.setPixelRatio(Math.min(devicePixelRatio, high?2:1.4));
+  sun.shadow.mapSize.set(high?2048:1024, high?2048:1024); if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null;}
+  grass.count = high?GRASS_MAX:5000;
+  $('qual').textContent='畫質：'+(high?'高':'省電');
+}
+$('qual').onclick=()=>{high=!high;applyQuality();};
+applyQuality();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+
+// ---------- 主迴圈（手機鎖 30 fps，和小市長一樣） ----------
+const clock=new THREE.Clock(); let acc=0, frames=0, fpsT=0, lastTarget=new V3(st.x,1.6,st.z);
+controls.target.copy(lastTarget);
+setState('idle'); st.timer=2;
+$('loading').remove();
+function loop(){
+  requestAnimationFrame(loop);
+  const raw=Math.min(clock.getDelta(),0.1);
+  acc+=raw;
+  const minFrame = isMobile ? 1/31 : 0;
+  if(acc<minFrame) return;
+  const dt=Math.min(acc,0.066); acc=0;
+  grassTime.value+=dt;
+  updateDino(dt);
+  // 鏡頭跟隨
+  const focus = new V3(st.x, dino.root.position.y+1.7, st.z);
+  if(follow){ const d=focus.clone().sub(controls.target).multiplyScalar(Math.min(1,dt*4)); controls.target.add(d); camera.position.add(d); }
+  controls.update();
+  sky.position.copy(camera.position);
+  sun.position.copy(controls.target).add(SUNDIR); sun.target.position.copy(controls.target);
+  renderer.render(scene,camera);
+  frames++; fpsT+=raw;
+  if(fpsT>=0.5){ $('fps').textContent=Math.round(frames/fpsT); $('tris').textContent=renderer.info.render.triangles.toLocaleString(); frames=0; fpsT=0; }
+}
+loop();
+window.__st=st; window.__setState=setState; window.__cam=camera; window.__controls=controls;
+</script>
+</body>
+</html>
