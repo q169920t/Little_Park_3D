@@ -1,0 +1,1178 @@
+<script>
+/* 小園長 3D — 遊戲主體（第 0 階段：框架＋暫時的空島）
+   登入、存檔、裝置接手、管理員後台都沿用小市長的做法；遊戲內容之後各階段再加。 */
+(() => {
+'use strict';
+const $id = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const p2 = n => String(n).padStart(2, '0');
+const hm = t => { const d = new Date(t); return p2(d.getHours()) + ':' + p2(d.getMinutes()); };
+const fmtTime = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${hm(t)}`; };
+const money = v => '$' + Math.round(v || 0).toLocaleString();
+const TOUCHDEV = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/.test(navigator.userAgent);
+
+/* ================= 這台裝置的設定（只存在這台） ================= */
+const SKEY = 'little-park-settings';
+const SET = (() => { let o = null; try { o = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} return Object.assign({ gfx: 'hi', fps: true }, o || {}); })();
+const setSave = () => { try { localStorage.setItem(SKEY, JSON.stringify(SET)); } catch (e) {} };
+
+/* ================= 遊戲狀態與存檔格式 =================
+   存檔版本 SAVE_VER：之後每次改格式就 +1，並在 UPGRADES 加一段「從上一版升到這一版」的程式，舊存檔一定讀得到。 */
+const SAVE_VER = 1;
+const UPGRADES = {
+  // 例：2: o => { o.park.dinos = o.park.dinos || []; return o; },
+};
+let S = null;   // { seed, day, time, money, park, meta }
+const MIN_PER_SEC = 1.2;   // 遊戲時間：每真實 1 秒 = 遊戲 1.2 分鐘（遊戲 1 天 = 真實 20 分鐘）
+function newSeed(){ return 1 + Math.floor(Math.random() * 2147483646); }
+function newPark(){ return { seed: newSeed(), day: 1, time: 8 * 60, money: 0, park: {}, meta: { created: Date.now(), play: 0 } }; }
+// 讀檔：依 ver 一路升級到最新版，再把每個欄位整理成正確的型別。讀不懂的回傳 null；比這個程式還新的丟 NEWER
+function migrate(o){
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  let v = Math.floor(+o.ver || 0);
+  if (v < 1) return null;
+  if (v > SAVE_VER) throw new Error('NEWER');
+  while (v < SAVE_VER){ v++; o = UPGRADES[v](o); o.ver = v; }
+  const seed = Math.floor(+o.seed);
+  if (!(seed > 0)) return null;
+  return {
+    seed,
+    day: Math.max(1, Math.floor(+o.day || 0)),
+    time: clamp(+o.time || 0, 0, 1439.99),
+    money: Number.isFinite(+o.money) ? +o.money : 0,
+    park: o.park && typeof o.park === 'object' ? o.park : {},
+    meta: o.meta && typeof o.meta === 'object' ? o.meta : {}
+  };
+}
+function serialize(){
+  return { ver: SAVE_VER, seed: S.seed, day: S.day, time: Math.floor(S.time), money: Math.round(S.money * 100) / 100,
+    park: S.park, meta: Object.assign({}, S.meta, { at: Date.now(), play: Math.floor(S.meta.play || 0) }) };
+}
+// 套用一份存檔字串：成功回傳 true；格式讀不懂回傳 false；比程式還新丟 NEWER
+function applySave(raw){
+  let o; try { o = JSON.parse(raw); } catch (e) { return false; }
+  const s = migrate(o);
+  if (!s) return false;
+  S = s; buildIsland(S.seed); overview(true); updateHud();
+  return true;
+}
+function startNew(){ S = newPark(); buildIsland(S.seed); overview(true); updateHud(); }
+
+/* ================= 3D 畫面：基礎 ================= */
+const cv = $id('cv');
+let vw = 0, vh = 0;
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = TOUCHDEV ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;   // 陰影快取：島是靜止的，只在需要時重畫影子
+const SKY = 0xA9CFDB;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 200, 600);   // 霧的遠近跟著鏡頭距離調整（updateCamera）
+const camera = new THREE.PerspectiveCamera(40, 1, 1, 2000);
+const hemi = new THREE.HemisphereLight(0xE8F0E8, 0x4A5A40, 1.0);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xFFF1DA, 2.4);
+sun.position.set(-90, 130, 60);
+sun.castShadow = true;
+sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4;
+const SC = sun.shadow.camera; SC.left = -95; SC.right = 95; SC.top = 95; SC.bottom = -95; SC.near = 10; SC.far = 400;
+scene.add(sun, sun.target);
+let shDirty = true;
+
+// 畫質：高＝手機 1.4 倍解析度、影子 2048；省電＝1 倍解析度、影子 1024
+function applyGfx(){
+  const hi = SET.gfx !== 'eco';
+  const dpr = Math.min(hi ? (TOUCHDEV ? 1.4 : 2) : 1, window.devicePixelRatio || 1);
+  renderer.setPixelRatio(dpr);
+  const ms = hi ? 2048 : 1024;
+  if (sun.shadow.mapSize.x !== ms){
+    sun.shadow.mapSize.set(ms, ms);
+    if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
+  resize(); shDirty = true;
+}
+function resize(){
+  vw = innerWidth; vh = innerHeight;
+  renderer.setSize(vw, vh, false);
+  camera.aspect = vw / Math.max(1, vh); camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+/* ================= 暫時的空島（第 1 階段會整個換掉） =================
+   島的地形完全由 seed 決定：同一個 seed 永遠長一樣，存檔不存地形本身。 */
+function rng(seed){
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function noise2(seed){
+  const R = rng(seed), P = new Uint8Array(512), G = new Float32Array(512);
+  for (let i = 0; i < 256; i++){ P[i] = i; G[i] = R() * 2 - 1; }
+  for (let i = 255; i > 0; i--){ const j = Math.floor(R() * (i + 1)); const t = P[i]; P[i] = P[j]; P[j] = t; }
+  for (let i = 0; i < 256; i++){ P[i + 256] = P[i]; G[i + 256] = G[i]; }
+  const h = (x, y) => G[P[(P[x & 255] + y) & 255]];
+  const sm = t => t * t * (3 - 2 * t);
+  return (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = sm(xf), v = sm(yf);
+    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+}
+const ISL = { R: 64, cell: 2.2, mesh: null, sea: null, seaBase: null, hAt: () => 0 };
+const COL = { sand: '#D8C79C', sandW: '#C9B484', grass: '#8A9B62', grass2: '#6F8A50', forest: '#416B45', jungle: '#2E553A', rock: '#8C8A80', rock2: '#A49F90', peak: '#B7B2A2' };
+function buildIsland(seed){
+  if (ISL.mesh){ scene.remove(ISL.mesh); ISL.mesh.geometry.dispose(); ISL.mesh.material.dispose(); }
+  const R = rng(seed), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B);
+  const rad = ISL.R, off = [R() * 100, R() * 100], ph = R() * 6.283;
+  // 海岸線：圓形外型＋一點起伏，所以每座島的輪廓都不太一樣
+  const shore = a => rad * (0.86 + 0.1 * nA(Math.cos(a) * 1.6 + 7, Math.sin(a) * 1.6 + 7) + 0.05 * Math.sin(a * 3 + ph));
+  const hAt = (x, z) => {
+    const d = Math.hypot(x, z), a = Math.atan2(z, x), r = shore(a), t = d / r;
+    if (t > 1.25) return -6;
+    const base = t < 1 ? Math.pow(1 - t * t, 0.75) : -(t - 1) * 24;
+    const hills = 0.5 + 0.5 * nB(x * 0.022 + off[0], z * 0.022 + off[1]) + 0.25 * nC(x * 0.06, z * 0.06);
+    return base * (2.5 + 15 * hills * hills) - 0.6;
+  };
+  ISL.hAt = hAt;
+  const n = Math.ceil(rad * 1.3 * 2 / ISL.cell), half = n * ISL.cell / 2;
+  const H = new Float32Array((n + 1) * (n + 1));
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++){
+    const x = -half + i * ISL.cell, z = -half + j * ISL.cell;
+    H[j * (n + 1) + i] = hAt(x + (R() - 0.5) * 0.35, z + (R() - 0.5) * 0.35);   // 一點點雜訊，讓平面著色的每個面更有層次
+  }
+  const pos = [], colA = [], c = new THREE.Color(), cTmp = new THREE.Color();
+  const tint = (hex, k) => { c.set(hex); cTmp.setRGB(c.r * k, c.g * k, c.b * k); return cTmp; };
+  const pick = (h, slope, x, z) => {
+    if (h < 0.35) return h < -0.4 ? COL.sandW : COL.sand;
+    if (slope > 0.95 || h > 15) return h > 16.5 ? COL.peak : (nC(x * 0.2, z * 0.2) > 0 ? COL.rock : COL.rock2);
+    const f = nA(x * 0.05 + 30, z * 0.05 + 30);
+    if (h > 6 && f > -0.1) return COL.jungle;
+    if (f > 0.15) return COL.forest;
+    return f > -0.2 ? COL.grass : COL.grass2;
+  };
+  const tri = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+    if (ay < -3 && by < -3 && cy < -3) return;   // 海底深處看不到，不畫
+    const h = (ay + by + cy) / 3, mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
+    const slope = (Math.max(ay, by, cy) - Math.min(ay, by, cy)) / ISL.cell;
+    const col = tint(pick(h, slope, mx, mz), 0.9 + R() * 0.2);
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    for (let k = 0; k < 3; k++) colA.push(col.r, col.g, col.b);
+  };
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++){
+    const x0 = -half + i * ISL.cell, x1 = x0 + ISL.cell, z0 = -half + j * ISL.cell, z1 = z0 + ISL.cell;
+    const h00 = H[j * (n + 1) + i], h10 = H[j * (n + 1) + i + 1], h01 = H[(j + 1) * (n + 1) + i], h11 = H[(j + 1) * (n + 1) + i + 1];
+    if ((i + j) & 1){ tri(x0, h00, z0, x0, h01, z1, x1, h10, z0); tri(x1, h10, z0, x0, h01, z1, x1, h11, z1); }
+    else { tri(x0, h00, z0, x0, h01, z1, x1, h11, z1); tri(x0, h00, z0, x1, h11, z1, x1, h10, z0); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colA, 3));
+  g.computeVertexNormals();
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0 });
+  ISL.mesh = new THREE.Mesh(g, m);
+  ISL.mesh.castShadow = true; ISL.mesh.receiveShadow = true;
+  scene.add(ISL.mesh);
+  if (!ISL.sea) buildSea();
+  shDirty = true;
+}
+// 海面：低多邊形，頂點緩慢起伏（只動高度，平面著色由顯示卡自己算每個面的明暗）
+function buildSea(){
+  const g = new THREE.PlaneGeometry(1100, 1100, 44, 44);
+  g.rotateX(-Math.PI / 2);
+  const p = g.attributes.position;
+  ISL.seaBase = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++){ ISL.seaBase[i * 2] = p.getX(i); ISL.seaBase[i * 2 + 1] = p.getZ(i); }
+  const m = new THREE.MeshStandardMaterial({ color: '#3F8A96', flatShading: true, roughness: 0.55, metalness: 0.05, transparent: true, opacity: 0.88 });
+  ISL.sea = new THREE.Mesh(g, m);
+  ISL.sea.receiveShadow = true;
+  scene.add(ISL.sea);
+}
+let seaAcc = 0;
+function seaTick(t, dt){
+  if (!ISL.sea) return;
+  seaAcc += dt; if (seaAcc < 0.1) return;   // 每秒更新 10 次就夠了
+  seaAcc = 0;
+  const p = ISL.sea.geometry.attributes.position, B = ISL.seaBase;
+  for (let i = 0; i < p.count; i++){
+    const x = B[i * 2], z = B[i * 2 + 1];
+    p.setY(i, Math.sin(x * 0.045 + t * 0.6) * 0.35 + Math.cos(z * 0.05 - t * 0.5) * 0.3);
+  }
+  p.needsUpdate = true;
+}
+
+/* ================= 鏡頭 =================
+   觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。 */
+const cam = { tx: 0, tz: 0, dist: 210, yaw: 0.7, pitch: 0.82, anim: null };
+const PITCH_MIN = 0.3, PITCH_MAX = 1.42, DIST_MIN = 25, DIST_MAX = 480;
+function clampCam(){
+  cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
+  cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX);
+  const r = Math.hypot(cam.tx, cam.tz), lim = ISL.R * 1.25;
+  if (r > lim){ cam.tx *= lim / r; cam.tz *= lim / r; }
+}
+function updateCamera(){
+  const cp = Math.cos(cam.pitch);
+  camera.position.set(cam.tx + cam.dist * cp * Math.sin(cam.yaw), cam.dist * Math.sin(cam.pitch), cam.tz + cam.dist * cp * Math.cos(cam.yaw));
+  camera.lookAt(cam.tx, 0, cam.tz);
+  camera.updateMatrixWorld();
+  scene.fog.near = cam.dist * 0.9; scene.fog.far = cam.dist * 2.8;
+}
+// 全島總覽的距離：直式手機畫面比較窄，要拉遠一點才放得下整座島
+function overDist(){
+  const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * Math.max(0.3, vw / Math.max(1, vh));
+  return clamp(ISL.R * 1.12 / Math.min(tv * 1.25, th), 120, DIST_MAX);
+}
+function overview(now){
+  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.82 };
+  if (now){ Object.assign(cam, to); cam.anim = null; updateCamera(); return; }
+  cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to, t: 0 };
+}
+function camAnimTick(dt){
+  const a = cam.anim; if (!a) return;
+  a.t = Math.min(1, a.t + dt / 0.7);
+  const k = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2;
+  for (const key in a.to) cam[key] = a.from[key] + (a.to[key] - a.from[key]) * k;
+  if (a.t >= 1) cam.anim = null;
+}
+// 螢幕上一點對到海平面（y = 0）的哪裡：平移、縮放時讓手指下的那一點跟著手指走
+const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2();
+function groundAt(px, py){
+  updateCamera();
+  _ndc.set(px / vw * 2 - 1, -(py / vh) * 2 + 1); _ray.setFromCamera(_ndc, camera);
+  const o = _ray.ray.origin, d = _ray.ray.direction;
+  if (d.y > -0.03) return null;
+  const t = -o.y / d.y;
+  return { x: o.x + d.x * t, z: o.z + d.z * t };
+}
+function anchorTo(wp, px, py){
+  if (!wp) return;
+  const g = groundAt(px, py); if (!g) return;
+  cam.tx += wp.x - g.x; cam.tz += wp.z - g.z; clampCam();
+}
+const pointers = new Map();
+let gesture = null;
+const two = () => { const [a, b] = [...pointers.values()]; return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) }; };
+cv.addEventListener('pointerdown', e => {
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  cam.anim = null; closeMenu();
+  if (e.pointerType === 'mouse'){
+    const pan = e.button === 2 || e.button === 1 || e.shiftKey;
+    gesture = pan ? { mode: 'pan', anchor: groundAt(e.clientX, e.clientY) } : { mode: 'orbit', lx: e.clientX, ly: e.clientY };
+    return;
+  }
+  if (pointers.size === 1) gesture = { mode: 'orbit', lx: e.clientX, ly: e.clientY };
+  else if (pointers.size === 2){ const t = two(); gesture = { mode: 'multi', lx: t.mx, ly: t.my, ld: t.d, la: t.ang }; }
+});
+cv.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const g = gesture; if (!g) return;
+  if (g.mode === 'orbit'){
+    cam.yaw -= (e.clientX - g.lx) * 0.006; cam.pitch += (e.clientY - g.ly) * 0.005;
+    g.lx = e.clientX; g.ly = e.clientY; clampCam();
+  } else if (g.mode === 'pan'){
+    anchorTo(g.anchor, e.clientX, e.clientY);
+  } else if (g.mode === 'multi' && pointers.size >= 2){
+    const t = two(), wp = groundAt(g.lx, g.ly);
+    cam.dist *= g.ld / Math.max(10, t.d);
+    let da = t.ang - g.la; da = Math.atan2(Math.sin(da), Math.cos(da));
+    cam.yaw += da; clampCam();
+    anchorTo(wp, t.mx, t.my);
+    g.lx = t.mx; g.ly = t.my; g.ld = t.d; g.la = t.ang;
+  }
+});
+function endPointer(e){
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) gesture = null;
+  else if (pointers.size === 1){ const [p] = [...pointers.values()]; gesture = { mode: 'orbit', lx: p.x, ly: p.y }; }   // 放開一指：從剩下那指重新起算，不會跳
+}
+cv.addEventListener('pointerup', endPointer);
+cv.addEventListener('pointercancel', endPointer);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); cam.anim = null;
+  const wp = groundAt(e.clientX, e.clientY);
+  cam.dist *= Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0013)); clampCam();
+  anchorTo(wp, e.clientX, e.clientY);
+}, { passive: false });
+// Safari 的系統縮放手勢不要放大整個網頁
+window.addEventListener('gesturestart', e => e.preventDefault());
+window.addEventListener('gesturechange', e => e.preventDefault());
+$id('homeBtn').addEventListener('click', () => overview(false));
+
+/* ================= HUD ================= */
+const CATS = [
+  { id: 'build', ic: '🏗️', nm: '建造' },
+  { id: 'dino', ic: '🦕', nm: '恐龍' },
+  { id: 'lab', ic: '🔬', nm: '研究' },
+  { id: 'ops', ic: '📊', nm: '營運' }
+];
+let cat = '';
+function renderTabs(){
+  $id('tabs').innerHTML = CATS.map(c => `<button class="tab" data-cat="${c.id}" aria-pressed="${cat === c.id}"><span class="ic">${c.ic}</span><span class="nm">${c.nm}</span></button>`).join('');
+  const tray = $id('tray');
+  tray.hidden = !cat;
+  if (cat) tray.innerHTML = `<div class="empty">「${esc(CATS.find(c => c.id === cat).nm)}」的內容之後的階段才會加入。</div>`;
+}
+$id('tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-cat]'); if (!b) return;
+  cat = cat === b.dataset.cat ? '' : b.dataset.cat; renderTabs(); placeHome();
+});
+// 「全島總覽」按鈕放在工具列上方
+function placeHome(){ const h = $id('tools').getBoundingClientRect().height; $id('homeBtn').style.bottom = (h + 12) + 'px'; }
+function updateHud(){
+  if (!S) return;
+  const t = Math.floor(S.time);
+  $id('stClock').textContent = `第 ${S.day} 天 ${p2(Math.floor(t / 60))}:${p2(t % 60)}`;
+  $id('stMoney').textContent = money(S.money);
+  $id('stWho').textContent = SV.p ? SV.p.name : '';
+}
+// 提示：一般幾秒後自己消失；有按鈕的（btns）要按了才關
+function notify(o){
+  const box = $id('toast'), el = document.createElement('div');
+  el.className = 't' + (o.bad ? ' bad' : '');
+  el.innerHTML = esc(o.msg) + (o.btns ? `<div class="row">${o.btns.map((b, i) => `<button class="btn${b.primary ? ' primary' : ''}" data-i="${i}">${esc(b.t)}</button>`).join('')}</div>` : '');
+  box.appendChild(el);
+  while (box.children.length > 3) box.firstChild.remove();
+  const hide = () => { el.style.opacity = '0'; setTimeout(() => el.remove(), 320); };
+  if (o.btns) el.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { hide(); try { o.btns[+b.dataset.i].fn(); } catch (e) {} });
+  else setTimeout(hide, o.ms || 2600);
+}
+const toast = (msg, bad, ms) => notify({ msg: String(msg), bad: !!bad, ms });
+
+/* ================= 視窗 ================= */
+const modal = $id('modal'), card = $id('card');
+function openModal(html, onBind){
+  card.innerHTML = html; modal.hidden = false; card.scrollTop = 0;
+  if (onBind) onBind(card);
+  const f = card.querySelector('input'); if (f && !TOUCHDEV) f.focus();
+}
+function closeModal(){ modal.hidden = true; card.innerHTML = ''; }
+
+/* ================= ☰ 選單 ================= */
+const mainMenu = $id('mainMenu');
+function menuHtml(){
+  const bk = SV.bkList.length;
+  const sv = SV.st ? esc(saveDotMsg()) : '';
+  const mi = (k, ic, lb, end) => `<button class="mi" data-k="${k}" role="menuitem"><span class="ic">${ic}</span><span class="lb">${lb}</span>${end || ''}</button>`;
+  return `<div class="mhead"><b>${SV.p ? esc(SV.p.name) + ' 的小島' : '小園長'}</b><small>${sv}</small></div>` +
+    (bk ? mi('bk', '↩︎', '找回之前的進度', `<span class="n">${bk}</span>`) : '') +
+    mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
+    mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
+    '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
+    '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
+}
+function drawMenu(){ if (!mainMenu.hidden) mainMenu.innerHTML = menuHtml(); }
+function openMenu(){
+  const r = $id('menuBtn').getBoundingClientRect(), top = Math.round(r.bottom + 6);
+  mainMenu.style.top = top + 'px'; mainMenu.style.maxHeight = `calc(100% - ${top + 16}px)`;
+  mainMenu.hidden = false; mainMenu.innerHTML = menuHtml();
+  if (SV.p && Date.now() - SV.bkAt > 60000) bkFetch(SV.p);   // 超過 60 秒沒抓：背景重抓「被換掉的進度」
+}
+function closeMenu(){ mainMenu.hidden = true; }
+$id('menuBtn').addEventListener('click', e => { e.stopPropagation(); if (mainMenu.hidden) openMenu(); else closeMenu(); });
+document.addEventListener('pointerdown', e => { if (!mainMenu.hidden && !mainMenu.contains(e.target) && e.target !== $id('menuBtn')) closeMenu(); }, true);
+mainMenu.addEventListener('click', e => {
+  const b = e.target.closest('[data-k]'); if (!b) return;
+  const k = b.dataset.k;
+  if (k === 'gfx'){ SET.gfx = SET.gfx === 'eco' ? 'hi' : 'eco'; setSave(); applyGfx(); drawMenu(); toast(SET.gfx === 'eco' ? '省電畫質：解析度和影子降低，比較不燙' : '高畫質', false, 2600); return; }
+  if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
+  closeMenu();
+  if (k === 'bk') backupCard();
+  else if (k === 'name') renameCard();
+  else if (k === 'out') logoutCard();
+  else if (k === 'adm'){ ADM.from = 'game'; adminGate(); }
+});
+
+/* ================= 存檔：自動存到 Google 雲端硬碟（每位家人一個檔案） ================= */
+const PKEY = 'little-park-player';
+/* ---------- 裝置辨識：一次只有一台在玩 ---------- */
+const DEVKEY = 'little-park-device';
+const DEVID = (() => {
+  let id = '';
+  try { id = localStorage.getItem(DEVKEY) || ''; } catch (e) {}
+  if (!id){ id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); try { localStorage.setItem(DEVKEY, id); } catch (e) {} }
+  return id;
+})();
+// 這台是哪一類裝置（新版 iPad 會偽裝成 Mac，要靠觸控點數分辨）
+function devLabel(){
+  const u = navigator.userAgent || '';
+  if (/iPhone/.test(u)) return 'iPhone';
+  if (/iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Android/.test(u)) return /Mobile/.test(u) ? 'Android 手機' : 'Android 平板';
+  if (/Windows|Macintosh|CrOS|Linux/.test(u)) return '電腦';
+  return '';
+}
+const MYDEV = devLabel();
+// 「另一台」的說法：類型不同直接用類型；相同就說「另一支 iPhone」「另一台 iPad」
+function otherDev(l){
+  if (!l) return '另一台裝置';
+  if (l !== MYDEV) return l;
+  return (l === 'iPhone' || l === 'Android 手機' ? '另一支' : '另一台') + (/^[A-Za-z]/.test(l) ? ' ' : '') + l;
+}
+// ready：小島從雲端讀完才是 true，之前一律不存檔；gen：每次登入／重讀加一，舊連線回來的結果不理它
+// hold：雲端有較新的進度（或存檔比這個程式還新），這台先停止上傳（不蓋掉任何一份）；lost：逾時放棄的存檔編號
+const SV = { p: null, rev: 0, busy: false, again: false, force: false, last: 0, okAt: 0, st: '', timer: 0, fails: 0, lastKey: '', ready: false, hold: false, gen: 0, seq: 0, lost: [], lastDev: '', hiddenAt: 0, psid: '', jRec: null, jOk: true, patchMsg: '', bkList: [], bkAt: 0 };
+// 呼叫後端：一般 25 秒、存檔 40 秒沒回應就當作失敗（iOS 切到背景時，連線有時永遠不會回來）
+const gs = (fn, ...a) => new Promise((res, rej) => {
+  const r = window.google && google.script && google.script.run;
+  if (!r) return rej(new Error('NOSERVER'));
+  let done = false;
+  const t = setTimeout(() => { if (!done){ done = true; rej(new Error('TIMEOUT')); } }, fn === 'apiSave' ? 40000 : 25000);
+  r.withSuccessHandler(v => { if (done) return; done = true; clearTimeout(t); res(v); })
+    .withFailureHandler(e => {
+      if (done) return; done = true; clearTimeout(t);
+      const err = e instanceof Error ? e : new Error(String((e && e.message) || e));
+      if (errCode(err) === 'GONE') accountGone();   // 帳號被管理員刪除了：任何 API 收到都一樣處理
+      rej(err);
+    })[fn](...a);
+});
+const errCode = e => String((e && e.message) || e || '').replace(/^(Error|Exception):\s*/, '').trim();
+const readRem = () => { try { const o = JSON.parse(localStorage.getItem(PKEY) || 'null'); return o && o.id && o.token ? o : null; } catch (e) { return null; } };
+const writeRem = p => { try { if (p) localStorage.setItem(PKEY, JSON.stringify(p)); else localStorage.removeItem(PKEY); } catch (e) {} };
+function setSaveSt(st){
+  SV.st = st; const el = $id('saveSt');
+  el.textContent = st === 'ok' ? `☁️ ${hm(SV.okAt)}` : st === 'busy' ? '☁️ 存檔中…' : st === 'local' ? '📱 先存在這台' : st === 'err' ? '⚠️ 未儲存' : '';
+  el.classList.toggle('warn', st === 'err' || st === 'local');
+}
+function saveDotMsg(){
+  return SV.st === 'ok' ? `☁️ ${hm(SV.okAt)} 已自動存到雲端` : SV.st === 'busy' ? '正在存到雲端…'
+    : SV.st === 'local' ? '網路不穩，進度先存在這台，連上網路會自動補傳，可以照常玩。' : '網路不穩，還沒存好，連上網路會自動重試。';
+}
+// 遊戲各處呼叫 save()：只排程，最多 15 秒送一次
+function save(){ if (!SV.p || !SV.ready) return false; saveSoon(false); return true; }
+function saveSoon(force){
+  if (!SV.p || !SV.ready || SV.hold) return;
+  if (SV.busy){ SV.again = true; if (force) SV.force = true; return; }
+  if (!force && SV.timer) return;   // 已經排好下一次（含重試），不要往後延
+  const wait = force ? 0 : Math.max(0, 15000 - (Date.now() - SV.last));
+  clearTimeout(SV.timer); SV.timer = 0;
+  if (wait > 0){ SV.timer = setTimeout(() => { SV.timer = 0; saveSoon(true); }, wait); return; }
+  pushSave();
+}
+// key：比對用（把存檔時間 meta.at 歸零，內容沒變就不用存）
+function snapshot(){
+  const o = serialize(), at = o.meta.at; o.meta.at = 0;
+  const key = JSON.stringify(o); o.meta.at = at;
+  return { key, raw: JSON.stringify(o) };
+}
+async function pushSave(){
+  if (!SV.p || !SV.ready || SV.hold || SV.busy) return;
+  clearTimeout(SV.timer); SV.timer = 0;
+  const { key, raw } = snapshot();
+  if (key === SV.lastKey){ SV.last = Date.now(); return; }
+  SV.busy = true; SV.last = Date.now(); setSaveSt('busy');
+  const p = SV.p, gen = SV.gen, seq = ++SV.seq, sid = Math.random().toString(36).slice(2, 10) + '-' + seq, t0 = Date.now();
+  SV.psid = sid;
+  try {
+    const r = await gs('apiSave', p.id, p.token, raw, SV.rev, sid, DEVID, MYDEV);
+    if (SV.gen !== gen || SV.seq !== seq) return;
+    if (r && r.taken) devTaken(r, { key, raw });
+    else if (r && r.conflict){
+      if (r.sid && SV.lost.includes(r.sid)){
+        // 雲端那份其實是這台剛剛逾時的那次存進去的：接著它的版本號，馬上再存一次
+        SV.rev = r.rev; SV.lost = []; SV.again = true; SV.force = true;
+      } else {
+        cloudNewer();
+      }
+    } else {
+      SV.rev = r.rev; SV.lastKey = key; SV.okAt = r.at || Date.now(); SV.fails = 0; SV.lost = []; setSaveSt('ok');
+      jSynced(key, raw, r.rev, t0);
+      if (SV.patchMsg){ toast(SV.patchMsg, false, 6000); SV.patchMsg = ''; }
+    }
+  } catch (e) {
+    if (SV.gen !== gen) return;
+    const c = errCode(e);
+    if (c === 'AUTH') return authLost();
+    if (c === 'TIMEOUT'){ SV.lost.push(sid); if (SV.lost.length > 5) SV.lost.shift(); }
+    SV.fails++; setSaveSt('err');
+    jWrite().then(ok => { if (SV.gen === gen && SV.st === 'err' && ok && SV.jOk) setSaveSt('local'); });   // 本機暫存成功：「先存在這台」
+    clearTimeout(SV.timer); SV.timer = setTimeout(() => { SV.timer = 0; saveSoon(true); }, Math.min(60000, 5000 * SV.fails));
+  } finally {
+    if (SV.gen === gen){
+      SV.busy = false; SV.psid = '';
+      if (SV.again && SV.p && SV.ready && !SV.hold){ SV.again = false; const f = SV.force; SV.force = false; saveSoon(f); }
+    }
+  }
+}
+// 雲端有別台存的較新進度：這台的進度先留在本機暫存，重新讀取時會備份它、改載入雲端那份（兩份都不會不見）
+async function cloudNewer(){
+  if (!SV.p || !SV.ready) return;
+  const p = SV.p, gen = SV.gen, snap = snapshot();
+  SV.ready = false; clearTimeout(SV.timer); SV.timer = 0;
+  const synced = snap.key === SV.lastKey;
+  let ok = await jPut(p.id, jMake(snap, -1, synced));
+  if (!ok && !synced){ try { await gs('apiBackup', p.id, p.token, snap.raw, MYDEV); ok = true; } catch (e) {} }
+  if (SV.gen !== gen) return;
+  if (ok || synced) return startPlayer(p);
+  // 本機和雲端備份都失敗：這台先停止上傳，等重新整理再處理
+  SV.ready = true; SV.hold = true; setSaveSt('err');
+  toast('雲端有另一台裝置存的較新進度。為了不蓋掉它，這台先停止存檔，請重新整理網頁讀取最新進度。', true, 9000);
+}
+// 別台接手了：這台停止遊戲與存檔，沒傳上去的進度先備份，再顯示暫停畫面
+async function devTaken(r, snap){
+  if (!SV.p || !SV.ready) return;
+  const p = SV.p, gen = SV.gen, od = otherDev(r.devLabel);
+  snap = snap || snapshot();
+  SV.ready = false; clearTimeout(SV.timer); SV.timer = 0; setSaveSt('');
+  openModal(`<div data-pause="1"><h2>你在 ${esc(od)} 上繼續玩了</h2>
+    <p>為了不讓兩台的進度互相蓋掉，這台 ${esc(MYDEV || '裝置')} 先暫停。<span data-bk>正在備份這台的進度…</span></p>
+    ${r.since ? `<p class="sm-p">${hm(r.since)} 在 ${esc(od)} 打開了遊戲。</p>` : ''}
+    <div class="row"><button class="btn primary" data-a="here">改在這台玩</button></div>
+    <p class="sm-p" style="margin-top:10px">按了之後會讀取 ${esc(od)} 上最新的進度，換 ${esc(od)} 暫停。</p></div>`, c => {
+    c.querySelector('[data-a="here"]').onclick = () => startPlayer(p);
+  });
+  let ok = true;
+  if (snap.key !== SV.lastKey){ try { await gs('apiBackup', p.id, p.token, snap.raw, MYDEV); bkFetch(p); } catch (e) { ok = false; } }
+  // 沒備份成功的話留在本機暫存（標成沒同步），下次打開會自動補備份
+  jPut(p.id, jMake(snap, -1, ok));
+  if (SV.gen !== gen) return;
+  const bk = card.querySelector('[data-pause] [data-bk]');
+  if (bk) bk.textContent = ok ? '這台玩到的進度都已經存好了。' : '這台最後一點進度因為網路不穩沒能備份。';
+}
+// 換玩家、重新讀取時：清掉存檔狀態，舊連線回來的結果一律不理
+function resetSave(p){
+  SV.gen++; SV.p = p; SV.ready = false; SV.hold = false; SV.busy = false; SV.again = false; SV.force = false;
+  SV.rev = 0; SV.lastKey = ''; SV.okAt = 0; SV.fails = 0; SV.lost = []; SV.psid = ''; SV.jRec = null; SV.patchMsg = '';
+  SV.bkList = []; SV.bkAt = 0;
+  clearTimeout(SV.timer); SV.timer = 0; setSaveSt(''); updateHud();
+}
+/* ---------- 本機暫存（IndexedDB）：iOS 隨時可能把頁面關掉，每 5 秒先在這台存一份 ----------
+   主紀錄 key＝玩家 id：{ raw, key, baseRev, at, day, money, synced, psids }
+   baseRev：從雲端第幾版接著玩；synced：是否已存上雲端；psids：寫入時還沒確認的存檔編號
+   「bk:玩家 id」：還沒成功備份到雲端的進度（最多 3 份），下次打開自動補備份 */
+let JDB = null;
+function jdb(){
+  if (JDB) return JDB;
+  JDB = new Promise(res => {
+    const t = setTimeout(() => res(null), 3000);
+    try {
+      const r = indexedDB.open('little-park', 1);
+      r.onupgradeneeded = () => { try { r.result.createObjectStore('journal'); } catch (e) {} };
+      r.onsuccess = () => { clearTimeout(t); res(r.result); };
+      r.onerror = r.onblocked = () => { clearTimeout(t); res(null); };
+    } catch (e) { clearTimeout(t); res(null); }
+  });
+  return JDB;
+}
+function jReq(mode, fn){
+  return jdb().then(db => db && new Promise(res => {
+    const t = setTimeout(() => res(null), 3000);
+    try {
+      const tx = db.transaction('journal', mode), q = fn(tx.objectStore('journal'));
+      if (mode === 'readonly') q.onsuccess = () => { clearTimeout(t); res(q.result || null); };
+      else tx.oncomplete = () => { clearTimeout(t); res(true); };
+      tx.onerror = tx.onabort = () => { clearTimeout(t); res(null); };
+    } catch (e) { clearTimeout(t); res(null); }
+  })).catch(() => null);
+}
+const jGet = k => jReq('readonly', s => s.get(k));
+const jPut = (k, v) => jReq('readwrite', s => s.put(v, k));
+const jDel = k => jReq('readwrite', s => s.delete(k));
+function jMake(snap, baseRev, synced){
+  return { raw: snap.raw, key: snap.key, baseRev, at: Date.now(), day: S.day, money: S.money, synced: !!synced, psids: SV.lost.concat(SV.psid ? [SV.psid] : []) };
+}
+// 雲端存檔的比對用 key（跟 snapshot().key 同樣把 meta.at 歸零）
+function rawKey(raw){ try { const o = JSON.parse(raw); if (o.meta) o.meta.at = 0; return JSON.stringify(o); } catch (e) { return ''; } }
+// 寫入本機暫存（內容沒變就不寫）
+async function jWrite(){
+  if (!SV.p || !SV.ready) return null;
+  const snap = snapshot();
+  if (SV.jRec && SV.jRec.key === snap.key) return true;
+  const rec = SV.jRec = jMake(snap, SV.rev, snap.key === SV.lastKey), pid = SV.p.id;
+  const ok = await jPut(pid, rec);
+  if (SV.jRec === rec) SV.jOk = !!ok;
+  return ok;
+}
+// 雲端存檔成功：同一份標成已同步；這台如果已經有更新的暫存，它是接著這次存檔玩的，改它的 baseRev
+function jSynced(key, raw, rev, t0){
+  if (!SV.p) return;
+  const j = SV.jRec;
+  if (j && j.key !== key && j.at > t0){ j.baseRev = rev; j.psids = SV.lost.slice(); }
+  else SV.jRec = { raw, key, baseRev: rev, at: Date.now(), day: S.day, money: S.money, synced: true, psids: [] };
+  jPut(SV.p.id, SV.jRec).then(ok => { SV.jOk = !!ok; });
+}
+// 兩邊都有變動時：這台那份先放進「待備份」，再補備份到雲端
+async function jAddBk(p, J){
+  const k = 'bk:' + p.id, l = (await jGet(k)) || [];
+  l.push({ id: Math.random().toString(36).slice(2), raw: J.raw, day: J.day, at: J.at });
+  return jPut(k, l.slice(-3));
+}
+async function jFlushBk(p){
+  const k = 'bk:' + p.id, l = await jGet(k);
+  if (!l || !l.length) return true;
+  const done = [];
+  for (const r of l){ try { await gs('apiBackup', p.id, p.token, r.raw, MYDEV); done.push(r.id); } catch (e) { if (errCode(e) === 'BADDATA') done.push(r.id); else break; } }
+  const now = ((await jGet(k)) || []).filter(r => !done.includes(r.id));
+  await (now.length ? jPut(k, now) : jDel(k));
+  if (done.length) bkFetch(p);
+  return done.length === l.length;
+}
+// 「兩台都有新進度」的通知（要按了才會關）
+function bothNote(J, ok){
+  notify({ msg: `已載入 ${otherDev(SV.lastDev)} 上較新的進度（第 ${S.day} 天）。這台原本的進度（第 ${J.day | 0} 天）${ok ? '已另外備份，不會不見' : '先留在這台，連上網路後會自動備份到雲端'}。`,
+    btns: [{ t: '看備份', fn: () => { if (modal.hidden) backupCard(); } }, { t: '知道了', primary: true, fn: () => {} }] });
+}
+// 先把進度存好（等進行中的存檔結束，最多 ms 毫秒）
+async function flushSave(ms){
+  const t0 = Date.now();
+  const run = async () => {
+    while (SV.busy && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 200));
+    if (SV.p && SV.ready){ await jWrite(); await pushSave(); }
+  };
+  await Promise.race([run(), new Promise(r => setTimeout(r, ms + 2000))]);
+}
+/* ---------- 找回之前的進度（被換掉的進度） ---------- */
+// 清單在登入後、改玩備份後、備份到雲端後各抓一次；打開選單時超過 60 秒沒抓也會在背景重抓
+async function bkFetch(p){
+  if (!p || SV.p !== p) return;
+  SV.bkAt = Date.now();
+  let list; try { list = await gs('apiListBackups', p.id, p.token); } catch (e) { return; }
+  if (SV.p !== p || !Array.isArray(list)) return;
+  SV.bkList = list; drawMenu();
+}
+function backupCard(){
+  openModal(`<h2>找回之前的進度</h2>
+    <p>兩台裝置同時玩的時候，被換掉的那份進度會保留在這裡（每人最新 5 份）。</p>
+    <div id="bkList"><p class="sm-p">${SV.bkList.length ? '' : '載入中…'}</p></div>
+    <div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => {
+    c.querySelector('[data-a="x"]').onclick = closeModal;
+    if (SV.bkList.length) loadBackups(c, SV.bkList);
+    const p = SV.p;
+    bkFetch(p).then(() => { if (SV.p === p && c.querySelector('#bkList') && !c.querySelector('[data-bk]:disabled')) loadBackups(c, SV.bkList); });
+  });
+}
+function loadBackups(c, list){
+  const el = c.querySelector('#bkList');
+  if (!el || !el.isConnected) return;
+  if (!list.length){ el.innerHTML = '<p class="sm-p">目前沒有被換掉的進度。</p>'; return; }
+  el.innerHTML = list.map((b, i) =>
+    `<div class="bkrow"><div class="bk-t"><div><b>${esc(b.devLabel || '裝置')} · ${fmtTime(b.at)}</b></div>
+      <div class="sm-p" style="margin:0">第 ${b.day | 0} 天 · ${money(b.money)}</div></div>
+      <button class="btn" data-bk="${i}" style="flex:none">改玩這份</button></div>`).join('') +
+    `<p class="sm-p">改玩這份時，現在這份也會先備份。</p>`;
+  el.querySelectorAll('[data-bk]').forEach(btn => btn.onclick = () => restoreBackup(list[+btn.dataset.bk], el, btn));
+}
+async function restoreBackup(b, el, btn){
+  const p = SV.p; if (!p || !SV.ready) return;
+  el.querySelectorAll('[data-bk]').forEach(x => x.disabled = true); btn.textContent = '換過去中…';
+  await flushSave(10000);
+  if (SV.p !== p) return;
+  const gen = SV.gen, snap = snapshot();
+  SV.ready = false; clearTimeout(SV.timer); SV.timer = 0;
+  // 還沒存上雲端的那點進度留在本機暫存，重新讀取時會自動備份
+  await jPut(p.id, jMake(snap, -1, snap.key === SV.lastKey));
+  try { await gs('apiRestore', p.id, p.token, b.fileId, DEVID, MYDEV); }
+  catch (e) {
+    if (SV.gen !== gen) return;
+    if (errCode(e) === 'AUTH') return authLost();
+    SV.ready = true;
+    el.querySelectorAll('[data-bk]').forEach(x => x.disabled = false); btn.textContent = '改玩這份';
+    toast('現在換不過去，請確認網路後再試一次', true, 3500);
+    return;
+  }
+  if (SV.gen !== gen) return;
+  startPlayer(p);
+}
+
+function authLost(){
+  writeRem(null); resetSave(null);
+  showLogin('密碼已經改過，請重新輸入。');
+}
+// 帳號被管理員刪除了：停止自動存檔、清掉這台記住的登入和本機暫存，回到登入畫面
+function accountGone(){
+  const p = SV.p; if (!p) return;
+  writeRem(null); resetSave(null); closeMenu();
+  jDel(p.id); jDel('bk:' + p.id);
+  showLogin('這個帳號已經被管理員刪除了。');
+}
+// 最近玩的時間：1 小時內「剛剛」、未滿 1 天「N 小時前」、未滿 30 天「N 天前」，其他「N 個月前」
+function agoTxt(t){
+  const d = Math.max(0, Date.now() - t), H = 3600000, D = 24 * H;
+  if (d < H) return '剛剛';
+  if (d < D) return Math.floor(d / H) + ' 小時前';
+  if (d < 30 * D) return Math.floor(d / D) + ' 天前';
+  return Math.floor(d / (30 * D)) + ' 個月前';
+}
+/* ---------- 選玩家、輸入密碼 ---------- */
+async function showLogin(msg){
+  resetSave(null); closeMenu();
+  let taps = 0, tapT = 0;
+  openModal(`<div class="lg"><h2 id="lgWho">誰要玩？</h2><div class="taps" id="lgTaps" aria-hidden="true"></div>
+    <p class="sm-p">${esc(msg || '選你的名字，輸入 4 位數密碼。')}</p>
+    <div class="lgsearch"><span>🔍</span><input id="lgQ" placeholder="搜尋名字" autocomplete="off" aria-label="搜尋名字"></div>
+    <div class="plist" id="plist"><p class="sm-p">載入中…</p></div>
+    <div style="padding-top:10px"><button class="pbtn padd" data-a="add"><b>＋ 新增玩家</b></button></div></div>`, c => {
+    c.querySelector('[data-a="add"]').onclick = () => newPlayer();
+    // 隱藏入口：連點標題 5 下進後台；兩下之間超過 1.5 秒重新算，點到第 2 下起顯示進度圓點
+    const dots = () => { const t = c.querySelector('#lgTaps'); if (t) t.innerHTML = taps >= 2 ? [0, 1, 2, 3, 4].map(i => `<i class="${i < taps ? 'on' : ''}"></i>`).join('') : ''; };
+    c.querySelector('#lgWho').onclick = () => {
+      taps++; clearTimeout(tapT);
+      if (taps >= 5){ taps = 0; dots(); ADM.from = 'login'; adminGate(); return; }
+      dots(); tapT = setTimeout(() => { taps = 0; dots(); }, 1500);
+    };
+  });
+  let list;
+  try { list = await gs('apiPlayers'); }
+  catch (e) {
+    const el = $id('plist'); if (!el) return;
+    el.innerHTML = `<p class="lgempty">連不上存檔伺服器，請確認網路後重試。</p><div class="row" style="grid-column:1/-1"><button class="btn primary" data-a="retry">重試</button></div>`;
+    el.querySelector('[data-a="retry"]').onclick = () => showLogin(msg);
+    return;
+  }
+  const el = $id('plist'), qi = $id('lgQ'); if (!el || !qi) return;
+  list.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const row = p => `<button class="pbtn" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.at ? `${agoTxt(p.at)}・第 ${p.day | 0} 天` : '還沒開始'}</small></button>`;
+  const draw = () => {
+    const q = qi.value.trim(), now = Date.now();
+    const l = q ? list.filter(p => p.name.includes(q)) : list;
+    if (!l.length) el.innerHTML = q ? `<p class="lgempty">找不到「${esc(q)}」，檢查一下字有沒有打對</p>` : '<p class="lgempty">還沒有玩家，按下面的「新增玩家」開始。</p>';
+    else if (q) el.innerHTML = l.map(row).join('');
+    else {
+      const recent = l.filter(p => p.at && now - p.at < 7 * 86400000), older = l.filter(p => !recent.includes(p));
+      el.innerHTML = (recent.length ? '<p class="grp">最近 7 天玩過</p>' + recent.map(row).join('') : '') +
+        (older.length ? '<p class="grp">比較久沒玩</p>' + older.map(row).join('') : '');
+    }
+    el.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const p = list.find(x => x.id === b.dataset.id); pinPad({ mode: 'login', id: p.id, name: p.name }); });
+  };
+  qi.oninput = draw;
+  draw();
+}
+// 新增玩家：名字和邀請碼在同一頁；o 保留已經填好的名字、邀請碼和錯誤訊息
+function newPlayer(o){
+  o = o || {};
+  openModal(`<h2>新增玩家</h2>
+    <label class="lab" for="pname">你的名字</label><input id="pname" maxlength="10" autocomplete="off" placeholder="例如：小明" value="${esc(o.name || '')}">
+    <label class="lab" for="pinv">邀請碼</label><input id="pinv" class="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="······" value="${esc(o.invite || '')}">
+    <p class="sm-p">邀請碼是 6 位數字，請向管理遊戲的人要。每組只能用一次。</p>
+    <p class="sm-p warnt" id="perr">${esc(o.err || '')}</p>
+    <div class="row"><button class="btn" data-a="back">返回</button><button class="btn primary" data-a="next">下一步</button></div>`, c => {
+    const inp = c.querySelector('#pname'), inv = c.querySelector('#pinv'), err = c.querySelector('#perr'), nb = c.querySelector('[data-a="next"]');
+    let busy = false;
+    inv.addEventListener('input', () => { const v = inv.value.replace(/\D/g, '').slice(0, 6); if (v !== inv.value) inv.value = v; });
+    const next = async () => {
+      if (busy) return;
+      const v = inp.value.replace(/\s+/g, ' ').trim(), code = inv.value;
+      if (!v){ err.textContent = '請輸入名字'; return; }
+      if (code.length !== 6){ err.textContent = '請輸入 6 位數的邀請碼'; return; }
+      busy = true; nb.disabled = true; err.textContent = '';
+      try { await gs('apiInviteOk', code); }
+      catch (e) {
+        busy = false; nb.disabled = false;
+        if (!inp.isConnected) return;
+        err.textContent = createErr(errCode(e)) || '連線失敗，請再試一次';
+        return;
+      }
+      if (!inp.isConnected) return;
+      pinPad({ mode: 'create', name: v, invite: code });
+    };
+    c.querySelector('[data-a="back"]').onclick = () => showLogin();
+    nb.onclick = next;
+    for (const x of [inp, inv]) x.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) next(); });
+  });
+}
+function createErr(c){
+  return { BADINV: '邀請碼不對，或已經被用過了。請向管理遊戲的人要新的一組。', INVLOCK: '邀請碼錯太多次了，請 30 分鐘後再試。',
+    NOINV: '管理員還沒設定邀請碼，暫時不能新增玩家。', DUP: '這個名字已經有人用了。', NAME: '名字不能超過 10 個字' }[c] || '';
+}
+function pinPad(o){
+  let pin = '', first = null, busy = false;
+  const title = () => o.mode === 'login' ? `${esc(o.name)}，請輸入密碼` : first ? '再輸入一次確認' : `幫「${esc(o.name)}」設一組 4 位數密碼`;
+  const draw = (msg) => {
+    openModal(`<h2>${title()}</h2>
+      <div class="pindots">${[0, 1, 2, 3].map(k => `<i class="${k < pin.length ? 'on' : ''}"></i>`).join('')}</div>
+      <p class="sm-p warnt pinmsg" style="text-align:center">${msg ? esc(msg) : '&nbsp;'}</p>
+      <div class="pinpad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button class="pinkey" data-n="${n}">${n}</button>`).join('')}<button class="pinkey sm" data-a="back">返回</button><button class="pinkey" data-n="0">0</button><button class="pinkey sm" data-a="del">⌫</button></div>`, c => {
+      c.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { if (busy || pin.length >= 4) return; pin += b.dataset.n; pin.length === 4 ? done() : draw(); });
+      c.querySelector('[data-a="del"]').onclick = () => { if (busy) return; pin = pin.slice(0, -1); draw(); };
+      c.querySelector('[data-a="back"]').onclick = () => o.mode === 'create' ? newPlayer({ name: o.name, invite: o.invite }) : showLogin();
+    });
+  };
+  const fail = e => {
+    busy = false; pin = '';
+    const c = errCode(e);
+    if (o.mode === 'login' && (c === 'GONE' || c === 'NOPLAYER')) return showLogin('找不到這位玩家，可能已經被刪除了');
+    // 名字、邀請碼的問題：回到新增玩家那一頁顯示，保留已經填好的名字
+    const ce = o.mode === 'create' && createErr(c);
+    if (ce) return newPlayer({ name: o.name, invite: c === 'DUP' || c === 'NAME' ? o.invite : '', err: ce });
+    const m = { BADPIN: '密碼不對，再試一次', LOCKED: '錯太多次了，請 10 分鐘後再試' }[c] || '連線失敗，請再試一次';
+    if (o.mode === 'create') first = null;
+    draw(m);
+  };
+  const done = async () => {
+    draw();
+    if (o.mode === 'create' && !first){ first = pin; pin = ''; draw(); return; }
+    if (o.mode === 'create' && first !== pin){ first = null; pin = ''; draw('兩次輸入的不一樣，請重新設定'); return; }
+    busy = true;
+    try {
+      const p = o.mode === 'create' ? await gs('apiCreate', o.name, pin, o.invite) : await gs('apiLogin', o.id, pin);
+      writeRem(p); startPlayer(p);
+    } catch (e) { fail(e); }
+  };
+  draw();
+}
+/* ---------- 管理員後台：登入畫面連點標題 5 下，或從 ☰ 選單進入。憑證只放在記憶體，離開後台就忘掉 ---------- */
+const ADM = { tok: '', data: null, q: '', from: 'login' };
+const admP = $id('admP');
+// 返回：從遊戲進來的回到遊戲，從登入畫面進來的回到登入畫面
+function admBack(){ if (ADM.from === 'game' && SV.p && SV.ready) closeModal(); else showLogin(); }
+async function adminGate(msg){
+  openModal(`<h2>管理員</h2><p class="sm-p">載入中…</p>`);
+  let st;
+  try { st = await gs('apiAdminStatus'); }
+  catch (e) { if (ADM.from === 'game' && SV.p && SV.ready){ closeModal(); toast('連不上存檔伺服器，請確認網路後再試一次。', true); return; } return showLogin('連不上存檔伺服器，請確認網路後再試一次。'); }
+  if (!st.set) adminSetup(); else adminLogin(msg);
+}
+function adminSetup(){
+  openModal(`<h2>設定管理員密碼</h2>
+    <p>第一次進後台，請設一組管理員密碼。之後進後台都要輸入它。</p>
+    <label class="lab" for="ap1">密碼（至少 6 碼，英文或數字）</label><input id="ap1" type="password" maxlength="32" autocomplete="new-password">
+    <label class="lab" for="ap2">再輸入一次</label><input id="ap2" type="password" maxlength="32" autocomplete="new-password">
+    <p class="sm-p warnt" id="apErr"></p>
+    <div class="row"><button class="btn" data-a="x">返回</button><button class="btn primary" data-a="ok">設定</button></div>`, c => {
+    const err = c.querySelector('#apErr'), okb = c.querySelector('[data-a="ok"]');
+    let busy = false;
+    const ok = async () => {
+      if (busy) return;
+      const a = c.querySelector('#ap1').value, b = c.querySelector('#ap2').value;
+      if (a.length < 6) return err.textContent = '密碼至少要 6 碼';
+      if (a.length > 32) return err.textContent = '密碼最多 32 碼';
+      if (a !== b) return err.textContent = '兩次輸入的不一樣';
+      busy = true; okb.disabled = true; err.textContent = '';
+      let r;
+      try { r = await gs('apiAdminSetup', a); }
+      catch (e) {
+        busy = false; okb.disabled = false;
+        const code = errCode(e);
+        if (code === 'ADMSET') return adminLogin('已經有人設定過管理員密碼了，請輸入密碼。');
+        err.textContent = code === 'ADMPW' ? '密碼要 6 到 32 碼' : '連線失敗，請再試一次';
+        return;
+      }
+      ADM.tok = r.tok; adminPanel(); toast('管理員密碼已設定');
+    };
+    okb.onclick = ok;
+    c.querySelector('[data-a="x"]').onclick = admBack;
+    c.querySelector('#ap2').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) ok(); });
+  });
+}
+function adminLogin(msg){
+  openModal(`<h2>管理員登入</h2>
+    ${msg ? `<p>${esc(msg)}</p>` : ''}
+    <label class="lab" for="apw">管理員密碼</label><input id="apw" type="password" maxlength="32" autocomplete="current-password">
+    <p class="sm-p">連錯 5 次會鎖 30 分鐘。</p><p class="sm-p warnt" id="apErr"></p>
+    <div class="row"><button class="btn" data-a="x">返回</button><button class="btn primary" data-a="ok">進入後台</button></div>`, c => {
+    const err = c.querySelector('#apErr'), okb = c.querySelector('[data-a="ok"]'), inp = c.querySelector('#apw');
+    let busy = false;
+    const ok = async () => {
+      if (busy || !inp.value) return;
+      busy = true; okb.disabled = true; err.textContent = '';
+      let r;
+      try { r = await gs('apiAdminLogin', inp.value); }
+      catch (e) {
+        busy = false; okb.disabled = false; inp.value = '';
+        const code = errCode(e);
+        if (code === 'ADMAUTH') return adminGate();
+        err.textContent = code === 'ADMBAD' ? '密碼不對，再試一次' : code === 'ADMLOCK' ? '錯太多次了，請 30 分鐘後再試' : '連線失敗，請再試一次';
+        return;
+      }
+      ADM.tok = r.tok; adminPanel();
+    };
+    okb.onclick = ok;
+    c.querySelector('[data-a="x"]').onclick = admBack;
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) ok(); });
+  });
+}
+function adminExit(){ ADM.tok = ''; ADM.data = null; ADM.q = ''; admP.hidden = true; admP.innerHTML = ''; admBack(); }
+// 憑證失效（例如密碼在別台改過）：回到管理員登入畫面
+function adminLost(){ ADM.tok = ''; ADM.data = null; admP.hidden = true; admP.innerHTML = ''; adminGate(); }
+async function adminPanel(){
+  modal.hidden = true; ADM.q = '';
+  admP.hidden = false;
+  admP.innerHTML = `<div class="abar"><h2>小園長後台</h2><span class="tag">管理員</span><button class="btn" data-a="out">離開</button></div>
+    <div class="abody" id="admBody"><p class="sm-p">載入中…</p></div>`;
+  admP.querySelector('[data-a="out"]').onclick = adminExit;
+  await adminLoad();
+}
+async function adminLoad(){
+  const body = $id('admBody'); if (!body || !ADM.tok) return;
+  let d;
+  try { d = await gs('apiAdminData', ADM.tok); }
+  catch (e) {
+    if (errCode(e) === 'ADMAUTH') return adminLost();
+    if (!body.isConnected) return;
+    body.innerHTML = `<p class="sm-p">連不上存檔伺服器，請確認網路後重試。</p><div class="row"><button class="btn primary" data-a="retry">重試</button></div>`;
+    body.querySelector('[data-a="retry"]').onclick = () => { body.innerHTML = '<p class="sm-p">載入中…</p>'; adminLoad(); };
+    return;
+  }
+  if (!body.isConnected || !ADM.tok) return;
+  ADM.data = d; d.players.sort((a, b) => (b.at || 0) - (a.at || 0));
+  body.innerHTML = `<section><h3>邀請碼</h3><div class="invite">
+      <div class="code" id="admCode">${esc(d.invite || '——')}</div>
+      <p>新玩家建立帳號時要輸入。用過一次就會自動換新，下次要給別人時再回來看。</p>
+      <div class="row"><button class="btn primary" data-a="copy">複製</button><button class="btn" data-a="regen">換一組</button></div>
+    </div></section>
+    <section><h3>玩家 <span class="cnt">共 ${d.players.length} 位</span></h3>
+      <div class="lgsearch"><span>🔍</span><input id="admQ" placeholder="搜尋名字" autocomplete="off" aria-label="搜尋名字" value="${esc(ADM.q)}"></div>
+      <div id="admList"></div>
+    </section>`;
+  body.querySelector('[data-a="copy"]').onclick = adminCopy;
+  const rb = body.querySelector('[data-a="regen"]');
+  rb.onclick = async () => {
+    rb.disabled = true;
+    try { const c = await gs('apiAdminNewInvite', ADM.tok); d.invite = c; const el = $id('admCode'); if (el) el.textContent = c; toast('已換成新的邀請碼，舊的那組不能用了'); }
+    catch (e) { if (errCode(e) === 'ADMAUTH') return adminLost(); toast('現在換不了，請確認網路後再試一次', true, 3500); }
+    rb.disabled = false;
+  };
+  const qi = body.querySelector('#admQ');
+  qi.oninput = () => { ADM.q = qi.value; adminList(); };
+  adminList();
+}
+function adminList(){
+  const el = $id('admList'), d = ADM.data; if (!el || !d) return;
+  const q = ADM.q.trim(), l = q ? d.players.filter(p => p.name.includes(q)) : d.players;
+  el.innerHTML = l.length ? l.map(p => `<div class="arow"><div class="who"><b>${esc(p.name)}</b><small>${p.at ? `第 ${p.day | 0} 天・${money(p.money)}・${agoTxt(p.at)}` : '還沒開始玩'}</small></div><button class="del" data-del="${esc(p.id)}">刪除</button></div>`).join('')
+    : `<p class="lgempty">${q ? `找不到「${esc(q)}」` : '還沒有玩家'}</p>`;
+  el.querySelectorAll('[data-del]').forEach(b => b.onclick = () => adminDelete(d.players.find(p => p.id === b.dataset.del)));
+}
+// 複製邀請碼；不能用剪貼簿時改成選取數字，請使用者長按複製
+function adminCopy(){
+  const el = $id('admCode'), v = ADM.data && ADM.data.invite; if (!el || !v) return;
+  const pick = () => {
+    try { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } catch (e) {}
+    toast('請長按數字複製', false, 3500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(() => toast(`已複製邀請碼 ${v}`), pick);
+  else pick();
+}
+function adminDelete(p){
+  if (!p) return;
+  openModal(`<h2>刪除「${esc(p.name)}」？</h2>
+    <p>${p.at ? `他的小島目前第 ${p.day | 0} 天。` : ''}刪除後：</p>
+    <p class="sm-p">・名字從登入畫面消失，這個帳號不能再登入。<br>・存檔移到雲端硬碟的垃圾桶，30 天內還救得回來；每日備份照常保留到期。</p>
+    <label class="lab" for="delIn">請輸入「${esc(p.name)}」確認</label><input id="delIn" autocomplete="off">
+    <p class="sm-p warnt" id="delErr"></p>
+    <div class="row"><button class="btn" data-a="x">取消</button><button class="btn danger" data-a="ok" disabled>刪除帳號</button></div>`, c => {
+    const inp = c.querySelector('#delIn'), okb = c.querySelector('[data-a="ok"]'), err = c.querySelector('#delErr');
+    let busy = false;
+    inp.addEventListener('input', () => { okb.disabled = busy || inp.value.trim() !== p.name; });
+    c.querySelector('[data-a="x"]').onclick = () => { modal.hidden = true; };
+    okb.onclick = async () => {
+      if (busy || inp.value.trim() !== p.name) return;
+      busy = true; okb.disabled = true; err.textContent = '';
+      try { await gs('apiAdminDelete', ADM.tok, p.id, inp.value.trim()); }
+      catch (e) {
+        busy = false; okb.disabled = inp.value.trim() !== p.name;
+        const code = errCode(e);
+        if (code === 'ADMAUTH'){ modal.hidden = true; return adminLost(); }
+        if (code === 'NOPLAYER'){ modal.hidden = true; adminLoad(); return; }
+        err.textContent = code === 'CONFIRM' ? '名字要輸入得完全一樣' : '現在刪不了，請確認網路後再試一次';
+        return;
+      }
+      modal.hidden = true; toast(`已刪除「${p.name}」`);
+      if (SV.p && SV.p.id === p.id){ ADM.from = 'login'; accountGone(); admP.hidden = false; }   // 刪的是自己：這台登出，但後台留著
+      adminLoad();
+    };
+  });
+}
+/* ---------- 開始遊戲：讀雲端存檔，和這台的本機暫存比對 ---------- */
+function loadCard(p){
+  openModal(`<div data-load="1"><h2>${esc(p.name)} 的小島</h2><p>正在從雲端讀取…</p>
+    <div class="ldbar"><i></i></div>
+    <p class="sm-p">讀完之前遊戲不會開始，也不會存檔。不會蓋掉任何進度。</p></div>`);
+}
+// 只關掉自己的讀取卡片，別的視窗不動
+function closeLoadCard(){ if (!modal.hidden && card.querySelector('[data-load]')) closeModal(); }
+// 存檔比這個程式還新（例如這台的網頁太舊）：不讀、不存，請玩家重新整理
+function newerCard(){
+  SV.hold = true;
+  openModal(`<h2>需要更新遊戲</h2><p>這份存檔是用比較新版的小園長存的，這台的網頁還是舊版。為了不弄壞進度，請重新整理網頁。</p>
+    <div class="row"><button class="btn primary" data-a="r">重新整理</button></div>`, c => { c.querySelector('[data-a="r"]').onclick = () => location.reload(); });
+}
+async function startPlayer(p){
+  resetSave(p); const gen = SV.gen;
+  updateHud();
+  loadCard(p);
+  let d;
+  try { d = await gs('apiOpen', p.id, p.token, DEVID, MYDEV); }
+  catch (e) {
+    if (SV.gen !== gen) return;
+    if (errCode(e) === 'AUTH') return authLost();
+    if (errCode(e) === 'GONE') return;
+    const code = errCode(e);
+    openModal(`<h2>讀取失敗</h2><p>${code === 'TIMEOUT' ? '存檔伺服器太久沒有回應' : '連不上存檔伺服器'}，請確認網路後重試。</p>
+      <p class="sm-p" style="word-break:break-all">錯誤代碼：${esc(code.slice(0, 160) || '不明')}</p>
+      <div class="row"><button class="btn" data-a="sw">登出</button><button class="btn primary" data-a="retry">重試</button></div>`, c => {
+      c.querySelector('[data-a="retry"]').onclick = () => startPlayer(p);
+      c.querySelector('[data-a="sw"]').onclick = () => { writeRem(null); showLogin(); };
+    });
+    return;
+  }
+  if (SV.gen !== gen) return;
+  SV.rev = d.rev || 0; SV.lastDev = d.lastDev || '';
+  bkFetch(p);
+  if (d.at){ SV.okAt = d.at; setSaveSt('ok'); }
+  SV.last = Date.now();
+  // 比對這台的本機暫存：local＝這台接著雲端那份玩、比較新；both＝兩邊都有變動（讀雲端較新的那份，這台那份另外備份）
+  const J = await jGet(p.id);
+  if (SV.gen !== gen) return;
+  const cloudKey = d.raw ? rawKey(d.raw) : '';
+  let mode = 'cloud';
+  if (J && J.raw && J.synced === false && J.key !== cloudKey){
+    const mine = J.baseRev === SV.rev || (d.sid && (J.psids || []).includes(d.sid) && SV.rev === J.baseRev + 1);
+    mode = mine || !d.raw ? 'local' : 'both';
+  }
+  try {
+    if (mode === 'local' && applySave(J.raw)){
+      SV.lastKey = cloudKey; SV.ready = true;   // lastKey 跟畫面不同，馬上補傳
+      SV.patchMsg = `上次離開前有 ${Math.max(1, Math.round((J.at - (d.at || J.at)) / 60000))} 分鐘的進度沒傳上雲端，已經幫你補存好了。`;
+      closeLoadCard(); toast(`歡迎回來，${p.name}！`);
+      pushSave(); jFlushBk(p);
+      return;
+    }
+    if (mode === 'both'){
+      // 這台那份移到「待備份」（或直接備份到雲端）之後，才清掉主紀錄；兩個都失敗就留著，下次再處理
+      let kept = await jAddBk(p, J);
+      if (!kept){ try { await gs('apiBackup', p.id, p.token, J.raw, MYDEV); kept = true; } catch (e) {} }
+      if (kept) await jDel(p.id);
+    }
+    if (SV.gen !== gen) return;
+    jFlushBk(p).then(ok => { if (mode === 'both' && SV.gen === gen) bothNote(J, ok); });
+    if (d.raw && applySave(d.raw)){
+      SV.lastKey = snapshot().key; SV.ready = true;
+      closeLoadCard();
+      toast(SV.lastDev && SV.lastDev !== MYDEV ? `歡迎回來，${p.name}！已讀取在 ${otherDev(SV.lastDev)} 上的進度。` : `歡迎回來，${p.name}！`, false, 3200);
+    } else if (d.raw){
+      openModal(`<h2>存檔讀不出來</h2><p>「${esc(p.name)}」的存檔檔案好像壞掉了。雲端硬碟「小園長存檔／每日備份」資料夾裡有最近 30 天的備份，可以請管理遊戲的人幫忙救回來。</p>
+        <div class="row"><button class="btn" data-a="sw">登出</button><button class="btn danger" data-a="new">開一座新島</button></div>`, c => {
+        c.querySelector('[data-a="sw"]').onclick = () => { writeRem(null); showLogin(); };
+        c.querySelector('[data-a="new"]').onclick = () => { startNew(); SV.ready = true; saveSoon(true); closeModal(); welcome(); };
+      });
+    } else {
+      startNew(); SV.ready = true; saveSoon(true);
+      closeLoadCard(); welcome();
+    }
+  } catch (e) {
+    if (errCode(e) === 'NEWER') return newerCard();
+    throw e;
+  }
+}
+function welcome(){
+  openModal(`<h2>歡迎，小園長！</h2>
+    <p>這是你專屬的小島，每個人的島都長得不一樣。</p>
+    <p class="sm-p">・單指拖曳：旋轉視角<br>・雙指：縮放、移動<br>・右下角「全島總覽」：回到看得到整座島的位置</p>
+    <p class="sm-p">現在還是一座空島，恐龍和公園建築之後的版本才會出現。進度會自動存到雲端。</p>
+    <div class="row"><button class="btn primary" data-a="ok">開始</button></div>`, c => { c.querySelector('[data-a="ok"]').onclick = closeModal; });
+}
+// 改名字（玩家名）
+function renameCard(){
+  const p = SV.p; if (!p) return;
+  openModal(`<h2>改名字</h2>
+    <label class="lab" for="rnIn">新的名字（最多 10 個字）</label><input id="rnIn" maxlength="10" autocomplete="off" value="${esc(p.name)}">
+    <p class="sm-p warnt" id="rnErr"></p>
+    <div class="row"><button class="btn" data-a="x">取消</button><button class="btn primary" data-a="ok">改好了</button></div>`, c => {
+    const inp = c.querySelector('#rnIn'), err = c.querySelector('#rnErr'), okb = c.querySelector('[data-a="ok"]');
+    c.querySelector('[data-a="x"]').onclick = closeModal;
+    const ok = async () => {
+      const v = inp.value.replace(/\s+/g, ' ').trim();
+      if (!v){ err.textContent = '請輸入名字'; return; }
+      okb.disabled = true; err.textContent = '';
+      try {
+        const r = await gs('apiRename', p.id, p.token, v);
+        if (SV.p !== p) return;
+        p.name = r.name; writeRem(p); updateHud(); closeModal(); toast(`已改名為「${r.name}」`);
+      } catch (e) {
+        okb.disabled = false;
+        const code = errCode(e);
+        if (code === 'AUTH') return authLost();
+        err.textContent = code === 'DUP' ? '這個名字已經有人用了' : code === 'NAME' ? '名字不能超過 10 個字' : '現在改不了，請確認網路後再試一次';
+      }
+    };
+    okb.onclick = ok;
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) ok(); });
+  });
+}
+// 登出：先把進度存好；沒存上雲端也照樣登出，本機暫存留著，同一位玩家下次在這台登入時會自動補傳
+function logoutCard(){
+  openModal(`<h2>要登出嗎？</h2>
+    <p>進度會先存好再登出。下次打開遊戲，要重新點你的名字並輸入 4 位數密碼。</p>
+    <div class="row"><button class="btn" data-a="x">取消</button><button class="btn primary" data-a="ok">登出</button></div>`, c => {
+    const okb = c.querySelector('[data-a="ok"]');
+    c.querySelector('[data-a="x"]').onclick = closeModal;
+    okb.onclick = async () => {
+      okb.disabled = true; okb.textContent = '存檔中…';
+      const p = SV.p;
+      await flushSave(10000);
+      if (SV.p !== p) return;
+      const synced = !p || !SV.ready || snapshot().key === SV.lastKey;
+      writeRem(null); showLogin();
+      toast(synced ? '已登出' : '已登出。最新進度先存在這台，下次登入會自動補傳', false, synced ? 2600 : 5000);
+    };
+  });
+}
+setInterval(() => { if (!document.hidden) save(); }, 15000);
+setInterval(() => { if (!document.hidden) jWrite(); }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden){ SV.hiddenAt = Date.now(); jWrite(); saveSoon(true); return; }
+  if (SV.hiddenAt && Date.now() - SV.hiddenAt > 20000) devCheck();
+  SV.hiddenAt = 0;
+  lastT = performance.now();   // 關掉遊戲（切到背景）就暫停：回來時不補算離開的時間
+});
+// 在背景超過 20 秒回來：問雲端這台還是不是使用中的裝置
+async function devCheck(){
+  if (!SV.p || !SV.ready) return;
+  const p = SV.p, gen = SV.gen;
+  let r; try { r = await gs('apiCheck', p.id, p.token, DEVID); } catch (e) { return; }
+  if (SV.gen !== gen || !SV.ready) return;
+  if (r.active === false) devTaken(r);
+  else if (r.rev > SV.rev && !SV.busy && !SV.lost.length) cloudNewer();
+}
+window.addEventListener('pagehide', () => { jWrite(); saveSoon(true); });
+window.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's'){ e.preventDefault(); pushSave(); } });
+
+/* ================= 主迴圈 =================
+   省電：手機、平板固定每秒畫 30 張（操作中也一樣；電腦每秒 60 張）。
+   遊戲時間只在「已讀完存檔、沒有視窗開著」時前進；關掉遊戲就暫停，不做離線累積。 */
+let lastT = performance.now(), nextDue = 0, hudAcc = 0, fpsN = 0, fpsT = 0, clockT = 0;
+function frameDue(now){
+  const gap = 1000 / 30;
+  if (now < nextDue - 8.5) return false;
+  nextDue = now - nextDue > gap ? now + gap : nextDue + gap;   // 落後太多（剛切回來、卡了一下）就從現在重新起算
+  return true;
+}
+function frame(now){
+  requestAnimationFrame(frame);
+  if (TOUCHDEV && !frameDue(now)) return;
+  const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  clockT += dt;
+  if (S && SV.ready && !SV.hold && modal.hidden && admP.hidden){
+    S.time += dt * MIN_PER_SEC; S.meta.play = (S.meta.play || 0) + dt;
+    if (S.time >= 1440){ S.time -= 1440; S.day++; }
+  }
+  camAnimTick(dt);
+  seaTick(clockT, dt);
+  updateCamera();
+  if (shDirty){ renderer.shadowMap.needsUpdate = true; shDirty = false; }
+  renderer.render(scene, camera);
+  fpsN++;
+  if (now - fpsT >= 1000){ $id('fps').textContent = Math.round(fpsN * 1000 / (now - fpsT)) + ' fps'; fpsN = 0; fpsT = now; }
+  hudAcc += dt; if (hudAcc > 0.5){ hudAcc = 0; updateHud(); }
+}
+
+/* ================= 開始 ================= */
+applyGfx();
+renderTabs(); placeHome();
+window.addEventListener('resize', placeHome);
+$id('fps').hidden = !SET.fps;
+// 登入前先放一座展示用的島當背景（不存檔）
+S = newPark(); S.seed = 20261107; buildIsland(S.seed); overview(true); updateHud();
+{ const rem = readRem(); if (rem) startPlayer(rem); else showLogin(); }
+requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
+// 給本機測試用：查看目前狀態（不影響遊戲）
+window.__park = { get S(){ return S; }, SV, cam, serialize, migrate };
+})();
+</script>
+</body>
+</html>
