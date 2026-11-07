@@ -1,0 +1,49 @@
+# 自動推送到 Google Apps Script（測試網址 @HEAD）
+# main 分支有更新、或在 GitHub 網頁上手動按「Run workflow」時執行。
+# 只更新測試網址；正式網址仍需手動發布。
+name: 推送到 GAS（測試網址）
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-gas
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    environment: gas-dev
+    timeout-minutes: 10
+    steps:
+      - name: 下載程式碼
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安裝 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 安裝 clasp（與本機相同版本 3.4.1）
+        run: npm install -g @google/clasp@3.4.1
+
+      - name: 寫入 clasp 登入資料
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+
+      - name: clasp push
+        run: clasp push --force
+
+      - name: 刪除 clasp 登入資料
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
