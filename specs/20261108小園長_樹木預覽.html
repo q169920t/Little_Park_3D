@@ -607,6 +607,40 @@ function frond(gb, base, yaw, pitch, len, wid, droop, n, ca, cb, pin){
     gb.tri(C[k], C[k + 1], Rp[k], cl, 0.1, 1); gb.tri(Rp[k], C[k + 1], Rp[k + 1], cl, 0.1, 1);
   }
 }
+// 羽狀複葉：沿著一根拱起的葉軸，兩側長出一片片細長的小葉（每片 1 面）
+//   n＝每側幾片；leaf＝小葉最長多長；fwd＝小葉往葉尖斜的角度；hang＝小葉往下垂（棕櫚的 V 字形）
+//   shape：'palm' 中間最長、'fern' 靠基部最長往尖端收、'cycad' 幾乎一樣長
+function pinnate(gb, base, yaw, pitch, len, droop, n, leaf, fwd, hang, shape, ca, cb){
+  const f = new V3(Math.cos(yaw), 0, Math.sin(yaw)), sd = new V3(-f.z, 0, f.x);
+  const at = s => base.clone().addScaledVector(f, len * s * Math.cos(pitch)).add(new V3(0, len * s * Math.sin(pitch) - droop * s * s * len, 0));
+  const prof = t => shape === 'fern' ? (t < 0.3 ? 0.65 + t / 0.3 * 0.35 : 1 - (t - 0.3) / 0.7 * 0.8) : shape === 'cycad' ? (t < 0.85 ? 0.8 + t * 0.2 : 1 - (t - 0.85) * 4) : Math.pow(Math.sin(Math.PI * (0.1 + 0.88 * t)), 0.6);
+  for (let i = 0; i < n; i++){
+    const t0 = (i + 0.15) / n, t1 = Math.min(1, t0 + 0.75 / n), p0 = at(t0), p1 = at(t1);
+    const tan = p1.clone().sub(p0).normalize(), up = new V3().crossVectors(sd, tan).normalize();
+    const L = leaf * prof((t0 + t1) / 2);
+    for (const sg of [1, -1]){
+      const d = sd.clone().multiplyScalar(sg * Math.cos(fwd)).addScaledVector(tan, Math.sin(fwd)).addScaledVector(up, -hang).normalize();
+      const tip = p0.clone().addScaledVector(d, L);
+      gb.tri(p0, p1, tip, (i + (sg > 0 ? 0 : 1)) % 2 ? cb : ca, 0.12, 1);
+    }
+  }
+  const e = at(1), b2 = at(1 - 0.6 / n);   // 葉尖最後一小片
+  gb.tri(b2, e.clone().addScaledVector(sd, leaf * 0.12), e.clone().add(new V3(0, -leaf * 0.1, 0)).addScaledVector(f, leaf * 0.35), ca, 0.12, 1);
+}
+// 一叢闊葉：幾片尖橢圓形的葉子（每片沿中肋對折，2 面）從中心往外散開
+function rosette(gb, r, c, nrm, n, len, wid, ca, cb){
+  const u = perp(nrm), v = new V3().crossVectors(nrm, u).normalize(), a0 = r() * 6.283;
+  for (let i = 0; i < n; i++){
+    const a = a0 + i / n * 6.283 + (r() - 0.5) * 0.5, L = len * (0.8 + r() * 0.4);
+    const d = u.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a)).addScaledVector(nrm, 0.25 + r() * 0.35).normalize();
+    const sd = new V3().crossVectors(nrm, d).normalize();
+    const B = c.clone().addScaledVector(d, L * 0.08), T = c.clone().addScaledVector(d, L).addScaledVector(nrm, -L * 0.15);
+    const M = c.clone().addScaledVector(d, L * 0.42), W = wid * L;
+    const Lp = M.clone().addScaledVector(sd, W).addScaledVector(nrm, -W * 0.3), Rp = M.clone().addScaledVector(sd, -W).addScaledVector(nrm, -W * 0.3);
+    const cl = i % 2 ? cb : ca;
+    gb.tri(B, Lp, T, cl, 0.12, 1); gb.tri(B, T, Rp, cl, 0.12, 1);
+  }
+}
 // 南洋杉的一簇枝葉（4 面：中間隆起、尾端微微上翹）
 function tuft(gb, base, yaw, len, wid, droop, lift, cl){
   const f = new V3(Math.cos(yaw), 0, Math.sin(yaw)), sd = new V3(-f.z, 0, f.x);
@@ -641,8 +675,8 @@ const SPECIES = [
     const nf = q ? 7 : 5, L = [3.9, 3.7, 4.6][v];
     for (let i = 0; i < nf; i++){
       const dead = q && i === 0, yaw = i / nf * 6.283 + r() * 0.5;
-      if (dead) frond(gb, top, yaw, -1.0, 2.8, 0.4, 0.15, 3, '#9C8152', '#7D6640', true);
-      else frond(gb, top, yaw, 0.15 + r() * 0.45, L * (0.88 + r() * 0.24), 0.62, 0.95, q ? 3 : 1, mixC('#5F7F3A', '#7A9645', r()), mixC('#4E6E30', '#6E8C3F', r()), true);
+      if (dead) pinnate(gb, top, yaw, -1.15, 2.8, 0.1, 4, 1.0, 0.5, 0.9, 'palm', '#9C8152', '#7D6640');
+      else pinnate(gb, top, yaw, 0.2 + r() * 0.45, L * (0.88 + r() * 0.24), 0.95, q ? 6 : 3, 1.25, 0.45, 0.75, 'palm', mixC('#5F7F3A', '#7A9645', r()), mixC('#4E6E30', '#6E8C3F', r()));
     }
     return { geo: gb.shade().geo(), crown: { y: h - 0.5, r: L * 0.85, h: 1.6 } };
   } },
@@ -653,11 +687,11 @@ const SPECIES = [
     tube(gb, pts, q ? [0.46, 0.3, 0.26, 0.24] : [0.4, 0.24], q ? 5 : 4, ['#4E3B2C', '#5E4836', '#54402F']);
     const top = pts[pts.length - 1];
     if (q){
-      for (let i = 0; i < 2; i++) frond(gb, top.clone().add(new V3(0, -0.15, 0)), r() * 6.283, -1.25, 1.7, 0.32, 0.05, 2, '#7A6040', '#6A5236', false);
+      for (let i = 0; i < 2; i++) pinnate(gb, top.clone().add(new V3(0, -0.15, 0)), r() * 6.283, -1.3, 1.8, 0.05, 2, 0.55, 0.5, 0.3, 'fern', '#7A6040', '#6A5236');
       clump(gb, r, top.clone().add(new V3(0, 0.25, 0)), 0.16, 0.3, '#7B8F3A');
     }
     const nf = q ? 7 : 6, L = [3.2, 3.5, 3.9][v];
-    for (let i = 0; i < nf; i++) frond(gb, top, i / nf * 6.283 + r() * 0.35, 0.5 + r() * 0.3, L * (0.88 + r() * 0.24), 0.55, 1.15, q ? 3 : 1, mixC('#4F7330', '#68903D', r()), mixC('#41652A', '#5A7F37', r()), true);
+    for (let i = 0; i < nf; i++) pinnate(gb, top, i / nf * 6.283 + r() * 0.35, 0.5 + r() * 0.3, L * (0.88 + r() * 0.24), 0.72, q ? 6 : 3, 0.62, 0.85, 0.05, 'fern', mixC('#4F7330', '#68903D', r()), mixC('#41652A', '#5A7F37', r()));
     return { geo: gb.shade().geo(), crown: { y: h, r: L * 0.8, h: 1.3 } };
   } },
   // 南洋杉：0 年輕的尖塔形、1 高大的傘形（下面樹幹光禿）、2 中間型；一層層水平枝葉、尾端上翹
@@ -689,7 +723,7 @@ const SPECIES = [
     const top = pts[pts.length - 1], nf = q ? 10 : 7;
     for (let i = 0; i < nf; i++){
       const p0 = v === 2 ? 0.25 : 0.5;
-      frond(gb, top, i / nf * 6.283 + r() * 0.3, p0 + r() * 0.45, (v === 2 ? 2.4 : 2.0) * (0.85 + r() * 0.3), 0.3, 0.32, q ? 2 : 1, mixC('#556B2F', '#6E8838', r()), mixC('#4A5F28', '#617A35', r()), true);
+      pinnate(gb, top, i / nf * 6.283 + r() * 0.3, p0 + r() * 0.45, (v === 2 ? 2.4 : 2.0) * (0.85 + r() * 0.3), 0.3, q ? 4 : 3, 0.55, 0.75, 0.35, 'cycad', mixC('#556B2F', '#6E8838', r()), mixC('#4A5F28', '#617A35', r()));
     }
     if (q && v === 1){ const c = top.clone().add(new V3(0, 0.05, 0)); clump(gb, r, c.add(new V3(0, 0.2, 0)), 0.18, 0.4, '#A07A3A'); }
     return { geo: gb.shade().geo(), crown: { y: h + 0.5, r: 1.9, h: 0.9 } };
@@ -698,7 +732,7 @@ const SPECIES = [
   { key: 'broadleaf', layer: 'mid', far: '#3F6B3A', build(r, q, v){
     const gb = new GB(r), th = [3.2, 4.6, 2.6][v] * (0.9 + r() * 0.2);
     const tp = grow(r, new V3(0, -0.1, 0), new V3(0, 1, 0), th + 0.1, q ? 3 : 2, 0.3, 0);
-    tube(gb, tp, tp.map((p, k) => lerp(0.42, 0.26, k / (tp.length - 1))), q ? 5 : 4, ['#6B5440', '#7A6350']);
+    tube(gb, tp, tp.map((p, k) => lerp(0.42, 0.26, k / (tp.length - 1))), 4, ['#6B5440', '#7A6350']);
     const top = tp[tp.length - 1], tips = [], ang = [0.62, 0.38, 0.95][v], LL = [2.7, 2.6, 3.6][v];
     for (let b = 0; b < 3; b++){
       const d = away(new V3(0, 1, 0), ang * (0.8 + r() * 0.4), b / 3 * 6.283 + r() * 0.8);
@@ -706,12 +740,13 @@ const SPECIES = [
       tube(gb, bp, q ? [0.24, 0.16, 0.09] : [0.22, 0.1], 3, ['#6B5440', '#75604A']);
       tips.push(bp[bp.length - 1], bp[Math.max(1, bp.length - 2)]);
     }
-    const nc = q ? 9 : 4, rr = [1.5, 1.25, 1.7][v], ry = [1.1, 1.2, 0.8][v];
+    const nc = q ? 9 : 5, nl = q ? 5 : 3, ls = [1.85, 1.65, 2.0][v];
     const cen = tips.reduce((a, p) => a.add(p), new V3()).multiplyScalar(1 / tips.length);
     for (let i = 0; i < nc; i++){
-      const p = i < tips.length ? tips[i].clone() : cen.clone().add(new V3((r() - 0.5) * 2.2, 0.7 + r() * 0.7, (r() - 0.5) * 2.2));
-      p.y += 0.3;
-      clump(gb, r, p, rr * (0.8 + r() * 0.45), ry * (0.8 + r() * 0.4), mixC('#45733D', '#6A9A50', r()));
+      const p = i < tips.length ? tips[i].clone() : cen.clone().add(new V3((r() - 0.5) * 2.0, 0.6 + r() * (v === 2 ? 0.5 : 1.2), (r() - 0.5) * 2.0));
+      p.y += 0.25;
+      const nrm = p.clone().sub(cen).add(new V3(0, v === 2 ? 2.5 : 1.2, 0)).normalize();
+      rosette(gb, r, p, nrm, nl, ls * (0.85 + r() * 0.3), 0.42, mixC('#45733D', '#6A9A50', r()), mixC('#3B6634', '#5A8A45', r()));
     }
     let y0 = 1e9, y1 = -1e9, rx = 0;
     for (let i = 0; i < gb.p.length; i += 3) if (gb.l[i / 3]){ y0 = Math.min(y0, gb.p[i + 1]); y1 = Math.max(y1, gb.p[i + 1]); rx = Math.max(rx, Math.hypot(gb.p[i], gb.p[i + 2])); }
@@ -719,12 +754,12 @@ const SPECIES = [
   } },
   { key: 'bigfern', layer: 'low', build(r, q){
     const gb = new GB(r), nf = q ? 7 + Math.floor(r() * 3) : 4, o = new V3(0, 0.05, 0);
-    for (let i = 0; i < nf; i++) frond(gb, o, i / nf * 6.283 + r() * 0.4, 0.75 + r() * 0.35, 1.4 + r() * 0.8, 0.3, 0.75, q ? 3 : 2, mixC('#4F7330', '#5C8238', r()), mixC('#456A2C', '#66903F', r()), q);
+    for (let i = 0; i < nf; i++) pinnate(gb, o, i / nf * 6.283 + r() * 0.4, 0.8 + r() * 0.35, 1.4 + r() * 0.8, 0.8, q ? 5 : 3, 0.42, 0.6, 0.1, 'fern', mixC('#4F7330', '#5C8238', r()), mixC('#456A2C', '#66903F', r()));
     return { geo: gb.shade().geo() };
   } },
   { key: 'shrub', layer: 'low', build(r, q){
     const gb = new GB(r), n = q ? 3 + Math.floor(r() * 3) : 2;
-    for (let i = 0; i < n; i++){ const s = 0.6 + r() * 0.5; clump(gb, r, new V3((r() - 0.5) * 1.1, s * 0.6, (r() - 0.5) * 1.1), s, s * 0.75, mixC('#48683A', '#5E8244', r())); }
+    for (let i = 0; i < n; i++){ const s = 0.6 + r() * 0.5, c = new V3((r() - 0.5) * 1.1, s * 0.55, (r() - 0.5) * 1.1); rosette(gb, r, c, c.clone().setY(1.2).normalize(), q ? 5 : 4, s * 0.9, 0.4, mixC('#48683A', '#5E8244', r()), mixC('#3F5E34', '#557A3E', r())); }
     return { geo: gb.shade().geo() };
   } },
   { key: 'grass', layer: 'ground', build(r){
