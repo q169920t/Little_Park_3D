@@ -56,6 +56,18 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--moss);outline-o
   font-size:14px;font-weight:600;box-shadow:0 3px 10px rgba(0,0,0,.18);cursor:pointer;display:flex;align-items:center;gap:6px}
 .homebtn:active{transform:scale(.97)}
 
+/* ---------- 畫面時間（測試用） ---------- */
+.timebar{position:fixed;z-index:6;left:50%;transform:translateX(-50%);width:min(calc(100% - 24px),460px);background:var(--panel);
+  border:1px solid var(--line);border-radius:14px;padding:10px 12px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.timebar[hidden]{display:none}
+.timebar .tb-row{display:flex;align-items:center;gap:8px;font-size:14px}
+.timebar .tb-row span{flex:1;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.timebar .tb-x{border:0;background:transparent;font-size:16px;width:36px;height:32px;cursor:pointer}
+.timebar input{width:100%;margin:10px 0 8px;accent-color:var(--jungle);height:28px}
+.timebar .tb-btns{display:flex;gap:6px;flex-wrap:wrap}
+.timebar .tb-btns button{flex:1;min-width:58px;border:1px solid var(--line);background:#F2F0E6;border-radius:9px;padding:7px 4px;font-size:13px;font-weight:600;cursor:pointer;min-height:36px}
+.timebar .tb-btns button[aria-pressed="true"]{background:var(--jungle);color:var(--white);border-color:var(--jungle)}
+
 /* ---------- 下方分類工具列 ---------- */
 .tools{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--panel);border-top:1px solid var(--line);
   padding:6px calc(env(safe-area-inset-right,0px) + 8px) calc(env(safe-area-inset-bottom,0px) + 6px) calc(env(safe-area-inset-left,0px) + 8px)}
@@ -178,6 +190,11 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--moss);outline-o
 </header>
 <div class="fps" id="fps" hidden></div>
 <button class="homebtn" id="homeBtn" aria-label="回到全島總覽">🏝️ 全島總覽</button>
+<div class="timebar" id="timeBar" hidden>
+  <div class="tb-row"><b>畫面時間</b><span id="tbTxt"></span><button class="tb-x" id="tbClose" aria-label="關閉">✕</button></div>
+  <input type="range" id="tbRange" min="0" max="1439" step="5" aria-label="畫面時間">
+  <div class="tb-btns"><button data-t="400">清晨</button><button data-t="720">正午</button><button data-t="1065">黃昏</button><button data-t="1290">夜晚</button><button data-t="game">跟著遊戲</button></div>
+</div>
 <nav class="tools" id="tools" aria-label="工具列">
   <div class="tray" id="tray" hidden></div>
   <div class="tabs" id="tabs"></div>
