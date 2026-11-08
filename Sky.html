@@ -1,0 +1,79 @@
+<script>
+/* 小園長：天空與時間（第 1 階段）— 太陽／月光、環境光、天空漸層、霧、星星
+   apply(分鐘) 依一天中的時間設定所有光線；回傳 night（0 白天～1 夜晚，給建築燈光、火山口用）。 */
+(() => {
+'use strict';
+const PK = window.PK = window.PK || {};
+const C = h => new THREE.Color(h);
+// 關鍵時刻：分鐘、太陽強度、太陽色、環境光強度、天空色、地面反光色、天頂、地平線、霧色、霧的遠近倍數、曝光、夜晚
+const K = (min, sun, sunC, hemi, hs, hg, top, hor, fog, fk, exp, night) => ({ min, sun, sunC: C(sunC), hemi, hs: C(hs), hg: C(hg), top: C(top), hor: C(hor), fog: C(fog), fk, exp, night });
+const KEYS = [
+  K(0,    0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0A1530', '#22345A', '#22324E', 0.9,  1.15, 1),
+  K(300,  0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0A1530', '#22345A', '#22324E', 0.9,  1.15, 1),
+  K(355,  0.6,  '#C9A3A0', 0.58, '#7D8BAA', '#2E2E2A', '#3A5584', '#C89A8A', '#9C93A0', 0.75, 1.05, 0.6),
+  K(400,  1.4,  '#FFC08A', 0.75, '#B9C6D6', '#4A4636', '#6D8DB8', '#F2CDA6', '#DCD3C6', 0.68, 1.0, 0.1),
+  K(480,  2.3,  '#FFE5C0', 0.9,  '#CFE0EA', '#55553E', '#6FA0CF', '#D8E6EA', '#D0DEE2', 0.8,  1.0, 0),
+  K(720,  3.0,  '#FFF6E6', 1.0,  '#DCEBFF', '#5E5034', '#4F8CC9', '#BFDDEB', '#BCD6E2', 1.0,  1.0, 0),
+  K(990,  2.7,  '#FFE8C2', 0.95, '#D6E4F2', '#5E5034', '#5590C8', '#C9DFE8', '#C4D8E0', 0.95, 1.0, 0),
+  K(1065, 2.3,  '#FFB46A', 0.75, '#E8C9A4', '#5A4630', '#5B7DB0', '#F5B87A', '#E8C29A', 0.8,  1.05, 0),
+  K(1110, 0.9,  '#FF8F5E', 0.55, '#8E7FA8', '#3A2E2A', '#2F3F6E', '#E08A6A', '#8A7488', 0.8,  1.05, 0.5),
+  K(1170, 0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0B1630', '#22345A', '#22324E', 0.9,  1.15, 1),
+  K(1440, 0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0A1530', '#22345A', '#22324E', 0.9,  1.15, 1)
+];
+const MOON = new THREE.Vector3(-0.45, 0.78, -0.45).normalize();
+function create(scene, renderer, sun, hemi){
+  // 天空：一個跟著鏡頭走的大球，上下漸層＋太陽附近的光暈
+  const U = { top: { value: C('#4F8CC9') }, hor: { value: C('#BFDDEB') }, bot: { value: C('#BCD6E2') }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: C('#FFF6E6') } };
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 14), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: U,
+    vertexShader: 'varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: `uniform vec3 top;uniform vec3 hor;uniform vec3 bot;uniform vec3 sunDir;uniform vec3 sunCol;varying vec3 vD;
+      void main(){ float h=vD.y; vec3 c = h>0.0 ? mix(hor, top, pow(clamp(h,0.0,1.0),0.55)) : mix(hor, bot, clamp(-h*5.0,0.0,1.0));
+        float g=max(dot(normalize(vD),sunDir),0.0); c += sunCol*(pow(g,90.0)*0.9 + pow(g,7.0)*0.16);
+        gl_FragColor=vec4(c,1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }));
+  dome.scale.setScalar(1700); dome.renderOrder = -10; dome.frustumCulled = false;
+  scene.add(dome);
+  // 星星（只有晚上看得到）
+  const sp = [], R = PK.util.rng(77);
+  for (let i = 0; i < 600; i++){
+    const a = R() * 6.283, y = 0.08 + R() * 0.92, r = Math.sqrt(1 - y * y);
+    sp.push(Math.cos(a) * r * 1600, y * 1600, Math.sin(a) * r * 1600);
+  }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+  const stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#E8EEFF', size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  stars.frustumCulled = false; stars.renderOrder = -9;
+  scene.add(stars);
+
+  const st = { night: 0, fk: 1, dir: new THREE.Vector3(0, 1, 0), key: '' };
+  const tmpS = new THREE.Vector3();
+  function apply(min){
+    min = ((min % 1440) + 1440) % 1440;
+    let i = 0; while (i < KEYS.length - 2 && KEYS[i + 1].min <= min) i++;
+    const a = KEYS[i], b = KEYS[i + 1], t = (min - a.min) / Math.max(1, b.min - a.min);
+    const L = (x, y) => x + (y - x) * t;
+    sun.intensity = L(a.sun, b.sun); sun.color.copy(a.sunC).lerp(b.sunC, t);
+    hemi.intensity = L(a.hemi, b.hemi); hemi.color.copy(a.hs).lerp(b.hs, t); hemi.groundColor.copy(a.hg).lerp(b.hg, t);
+    U.top.value.copy(a.top).lerp(b.top, t); U.hor.value.copy(a.hor).lerp(b.hor, t); U.bot.value.copy(a.fog).lerp(b.fog, t);
+    if (scene.fog) scene.fog.color.copy(U.bot.value);
+    scene.background = U.bot.value;
+    renderer.toneMappingExposure = L(a.exp, b.exp);
+    st.night = L(a.night, b.night); st.fk = L(a.fk, b.fk);
+    stars.material.opacity = Math.max(0, st.night - 0.3) / 0.7 * 0.9;
+    // 太陽從東邊升起、西邊落下；晚上換成月光（方向固定在高處）
+    const ang = (min - 360) / 720 * Math.PI, el = Math.sin(ang);
+    tmpS.set(Math.cos(ang) * 0.92, el, 0.38).normalize();
+    U.sunDir.value.copy(tmpS); U.sunCol.value.copy(sun.color).multiplyScalar(Math.max(0, Math.min(1, el * 4 + 0.3)) * (1 - st.night));
+    const dayK = PK.util.sstep(-0.06, 0.1, el);
+    st.dir.copy(MOON).lerp(tmpS, dayK); st.dir.y = Math.max(st.dir.y, 0.14); st.dir.normalize();
+    return st;
+  }
+  function follow(cam){ dome.position.copy(cam.position); stars.position.copy(cam.position); }
+  return { apply, follow, st };
+}
+PK.sky = { create };
+})();
+</script>

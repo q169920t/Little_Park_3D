@@ -10,7 +10,8 @@
 
 ## 檔案
 - `程式碼.js`：後端（玩家登入、邀請碼、管理員後台、存讀檔到雲端硬碟「小園長存檔」、每日備份 30 天、被換掉的進度 5 份、裝置接手）。
-- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Game.html`（遊戲主體）。
+- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Plants.html`（五層植被）、`Sky.html`（時間、光影、天空）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
+- 各檔案共用全域物件 `window.PK`（`PK.island`、`PK.plants`、`PK.sky`、`PK.util`、`PK.wind`）。
 - `appsscript.json`：專案設定（台北時區、V8、執行身分我、任何人可存取）。`.clasp.json`：clasp 對應的雲端專案，不要動。
 - `specs/`：規格檔（`.md`）與預覽檔（`.html`），**不上傳到 Apps Script**（`.claspignore` 已排除）。
 - `更新紀錄.md`：每輪「這次改了什麼」的累積紀錄，最新的寫在最上面。
@@ -54,6 +55,7 @@
 - `time`：一天中的第幾分鐘（0–1439）。關掉遊戲就暫停，不做離線累積。
 - 存檔比程式還新（舊網頁讀到新存檔）時不讀也不存，請玩家重新整理。
 - 後端 `parseSave_` 只檢查有 `ver`、`park`。
+- **島的生成方式（`Island.html`、`Plants.html` 依 seed 擺放的部分）在家人開始玩之後要凍結**：之後要改，必須讓舊玩家的島保持原樣（例如在存檔記生成版本號，舊島用舊算法），計畫中要特別說明。
 
 ## 重要注意事項
 - **測試網址和正式網址共用同一份玩家資料**（Script Properties + 雲端硬碟存檔）。在測試網址用家人的帳號玩，會直接覆蓋家人的真實存檔。建議在測試網址只用專門的測試玩家。

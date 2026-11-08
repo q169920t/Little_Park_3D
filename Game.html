@@ -65,23 +65,22 @@ let vw = 0, vh = 0;
 const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = TOUCHDEV ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-renderer.shadowMap.autoUpdate = false;   // 陰影快取：島是靜止的，只在需要時重畫影子
-const SKY = 0xA9CFDB;
+renderer.shadowMap.autoUpdate = false;   // 陰影快取：只在鏡頭移動、太陽移動、植物換細節時重畫影子
+renderer.toneMapping = THREE.ACESFilmicToneMapping;   // 電影感調色（和三角龍預覽檔一樣）
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 200, 600);   // 霧的遠近跟著鏡頭距離調整（updateCamera）
-const camera = new THREE.PerspectiveCamera(40, 1, 1, 2000);
-const hemi = new THREE.HemisphereLight(0xE8F0E8, 0x4A5A40, 1.0);
+scene.fog = new THREE.Fog(0xBCD6E2, 200, 600);   // 霧的遠近跟著鏡頭距離調整（updateCamera）
+const camera = new THREE.PerspectiveCamera(40, 1, 1, 3000);
+const hemi = new THREE.HemisphereLight(0xDCEBFF, 0x5E5034, 1.0);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xFFF1DA, 2.4);
-sun.position.set(-90, 130, 60);
+const sun = new THREE.DirectionalLight(0xFFF6E6, 3.0);
 sun.castShadow = true;
-sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4;
-const SC = sun.shadow.camera; SC.left = -95; SC.right = 95; SC.top = 95; SC.bottom = -95; SC.near = 10; SC.far = 400;
+sun.shadow.bias = -0.0004;
+const SC = sun.shadow.camera; SC.near = 10; SC.far = 900;
 scene.add(sun, sun.target);
-let shDirty = true;
+const SKY = PK.sky.create(scene, renderer, sun, hemi);
+let shDirty = true, shKey = '';
 
-// 畫質：高＝手機 1.4 倍解析度、影子 2048；省電＝1 倍解析度、影子 1024
+// 畫質：高＝手機 1.4 倍解析度、影子 2048；省電＝1 倍解析度、影子 1024、植物少一些、近處細節的距離短一些
 function applyGfx(){
   const hi = SET.gfx !== 'eco';
   const dpr = Math.min(hi ? (TOUCHDEV ? 1.4 : 2) : 1, window.devicePixelRatio || 1);
@@ -91,6 +90,7 @@ function applyGfx(){
     sun.shadow.mapSize.set(ms, ms);
     if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
+  if (PL){ PL.setEco(!hi); PL.update(camera.position, true); }
   resize(); shDirty = true;
 }
 function resize(){
@@ -100,149 +100,78 @@ function resize(){
 }
 window.addEventListener('resize', resize);
 
-/* ================= 暫時的空島（第 1 階段會整個換掉） =================
-   島的地形完全由 seed 決定：同一個 seed 永遠長一樣，存檔不存地形本身。 */
-function rng(seed){
-  let a = seed >>> 0;
-  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-}
-function noise2(seed){
-  const R = rng(seed), P = new Uint8Array(512), G = new Float32Array(512);
-  for (let i = 0; i < 256; i++){ P[i] = i; G[i] = R() * 2 - 1; }
-  for (let i = 255; i > 0; i--){ const j = Math.floor(R() * (i + 1)); const t = P[i]; P[i] = P[j]; P[j] = t; }
-  for (let i = 0; i < 256; i++){ P[i + 256] = P[i]; G[i + 256] = G[i]; }
-  const h = (x, y) => G[P[(P[x & 255] + y) & 255]];
-  const sm = t => t * t * (3 - 2 * t);
-  return (x, y) => {
-    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = sm(xf), v = sm(yf);
-    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  };
-}
-const ISL = { R: 64, cell: 2.2, mesh: null, sea: null, seaBase: null, hAt: () => 0 };
-const COL = { sand: '#D8C79C', sandW: '#C9B484', grass: '#8A9B62', grass2: '#6F8A50', forest: '#416B45', jungle: '#2E553A', rock: '#8C8A80', rock2: '#A49F90', peak: '#B7B2A2' };
+/* ================= 小島：地形與水（Island.html）、植被（Plants.html） =================
+   島完全由 seed 決定；同一個 seed 已經蓋好就不重蓋。 */
+let W = null, PL = null;
 function buildIsland(seed){
-  if (ISL.mesh){ scene.remove(ISL.mesh); ISL.mesh.geometry.dispose(); ISL.mesh.material.dispose(); }
-  const R = rng(seed), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B);
-  const rad = ISL.R, off = [R() * 100, R() * 100], ph = R() * 6.283;
-  // 海岸線：圓形外型＋一點起伏，所以每座島的輪廓都不太一樣
-  const shore = a => rad * (0.86 + 0.1 * nA(Math.cos(a) * 1.6 + 7, Math.sin(a) * 1.6 + 7) + 0.05 * Math.sin(a * 3 + ph));
-  const hAt = (x, z) => {
-    const d = Math.hypot(x, z), a = Math.atan2(z, x), r = shore(a), t = d / r;
-    if (t > 1.25) return -6;
-    const base = t < 1 ? Math.pow(1 - t * t, 0.75) : -(t - 1) * 24;
-    const hills = 0.5 + 0.5 * nB(x * 0.022 + off[0], z * 0.022 + off[1]) + 0.25 * nC(x * 0.06, z * 0.06);
-    return base * (2.5 + 15 * hills * hills) - 0.6;
-  };
-  ISL.hAt = hAt;
-  const n = Math.ceil(rad * 1.3 * 2 / ISL.cell), half = n * ISL.cell / 2;
-  const H = new Float32Array((n + 1) * (n + 1));
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++){
-    const x = -half + i * ISL.cell, z = -half + j * ISL.cell;
-    H[j * (n + 1) + i] = hAt(x + (R() - 0.5) * 0.35, z + (R() - 0.5) * 0.35);   // 一點點雜訊，讓平面著色的每個面更有層次
-  }
-  const pos = [], colA = [], c = new THREE.Color(), cTmp = new THREE.Color();
-  const tint = (hex, k) => { c.set(hex); cTmp.setRGB(c.r * k, c.g * k, c.b * k); return cTmp; };
-  const pick = (h, slope, x, z) => {
-    if (h < 0.35) return h < -0.4 ? COL.sandW : COL.sand;
-    if (slope > 0.95 || h > 15) return h > 16.5 ? COL.peak : (nC(x * 0.2, z * 0.2) > 0 ? COL.rock : COL.rock2);
-    const f = nA(x * 0.05 + 30, z * 0.05 + 30);
-    if (h > 6 && f > -0.1) return COL.jungle;
-    if (f > 0.15) return COL.forest;
-    return f > -0.2 ? COL.grass : COL.grass2;
-  };
-  const tri = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
-    if (ay < -3 && by < -3 && cy < -3) return;   // 海底深處看不到，不畫
-    const h = (ay + by + cy) / 3, mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
-    const slope = (Math.max(ay, by, cy) - Math.min(ay, by, cy)) / ISL.cell;
-    const col = tint(pick(h, slope, mx, mz), 0.9 + R() * 0.2);
-    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    for (let k = 0; k < 3; k++) colA.push(col.r, col.g, col.b);
-  };
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++){
-    const x0 = -half + i * ISL.cell, x1 = x0 + ISL.cell, z0 = -half + j * ISL.cell, z1 = z0 + ISL.cell;
-    const h00 = H[j * (n + 1) + i], h10 = H[j * (n + 1) + i + 1], h01 = H[(j + 1) * (n + 1) + i], h11 = H[(j + 1) * (n + 1) + i + 1];
-    if ((i + j) & 1){ tri(x0, h00, z0, x0, h01, z1, x1, h10, z0); tri(x1, h10, z0, x0, h01, z1, x1, h11, z1); }
-    else { tri(x0, h00, z0, x0, h01, z1, x1, h11, z1); tri(x0, h00, z0, x1, h11, z1, x1, h10, z0); }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(colA, 3));
-  g.computeVertexNormals();
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0 });
-  ISL.mesh = new THREE.Mesh(g, m);
-  ISL.mesh.castShadow = true; ISL.mesh.receiveShadow = true;
-  scene.add(ISL.mesh);
-  if (!ISL.sea) buildSea();
+  if (W && W.seed === seed) return;
+  if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
+  if (W){ scene.remove(W.group); W.dispose(); W = null; }
+  W = PK.island.build(seed); scene.add(W.group);
+  PL = PK.plants.build(W, { eco: SET.gfx === 'eco' }); scene.add(PL.group);
+  cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
+  updateCamera(); PL.update(camera.position, true);
   shDirty = true;
 }
-// 海面：低多邊形，頂點緩慢起伏（只動高度，平面著色由顯示卡自己算每個面的明暗）
-function buildSea(){
-  const g = new THREE.PlaneGeometry(1100, 1100, 44, 44);
-  g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position;
-  ISL.seaBase = new Float32Array(p.count * 2);
-  for (let i = 0; i < p.count; i++){ ISL.seaBase[i * 2] = p.getX(i); ISL.seaBase[i * 2 + 1] = p.getZ(i); }
-  const m = new THREE.MeshStandardMaterial({ color: '#3F8A96', flatShading: true, roughness: 0.55, metalness: 0.05, transparent: true, opacity: 0.88 });
-  ISL.sea = new THREE.Mesh(g, m);
-  ISL.sea.receiveShadow = true;
-  scene.add(ISL.sea);
-}
-let seaAcc = 0;
-function seaTick(t, dt){
-  if (!ISL.sea) return;
-  seaAcc += dt; if (seaAcc < 0.1) return;   // 每秒更新 10 次就夠了
-  seaAcc = 0;
-  const p = ISL.sea.geometry.attributes.position, B = ISL.seaBase;
-  for (let i = 0; i < p.count; i++){
-    const x = B[i * 2], z = B[i * 2 + 1];
-    p.setY(i, Math.sin(x * 0.045 + t * 0.6) * 0.35 + Math.cos(z * 0.05 - t * 0.5) * 0.3);
-  }
-  p.needsUpdate = true;
-}
+const islandR = () => W ? W.R : 185;
+
+/* ================= 時間與光線 =================
+   光線跟著遊戲時間走；☰ 選單的「畫面時間」可以暫時固定光線（只改畫面，不改存檔裡的時間）。 */
+const VIEW = { lock: false, min: 720 };
+const lightMin = () => VIEW.lock ? VIEW.min : (S ? S.time : 720);
+let lightSt = SKY.apply(720);
 
 /* ================= 鏡頭 =================
-   觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。 */
-const cam = { tx: 0, tz: 0, dist: 210, yaw: 0.7, pitch: 0.82, anim: null };
-const PITCH_MIN = 0.3, PITCH_MAX = 1.42, DIST_MIN = 25, DIST_MAX = 480;
+   觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。
+   鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
+const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null };
+const PITCH_MIN = 0.22, PITCH_MAX = 1.42, DIST_MIN = 10, DIST_MAX = 900;
 function clampCam(){
   cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
   cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX);
-  const r = Math.hypot(cam.tx, cam.tz), lim = ISL.R * 1.25;
+  const r = Math.hypot(cam.tx, cam.tz), lim = islandR() * 1.15;
   if (r > lim){ cam.tx *= lim / r; cam.tz *= lim / r; }
 }
 function updateCamera(){
   const cp = Math.cos(cam.pitch);
-  camera.position.set(cam.tx + cam.dist * cp * Math.sin(cam.yaw), cam.dist * Math.sin(cam.pitch), cam.tz + cam.dist * cp * Math.cos(cam.yaw));
-  camera.lookAt(cam.tx, 0, cam.tz);
+  const want = W ? Math.max(0, W.hAt(cam.tx, cam.tz)) : 0;
+  cam.ty += (want - cam.ty) * 0.15;   // 看的中心點慢慢跟上地面高度，不會一跳一跳
+  const px = cam.tx + cam.dist * cp * Math.sin(cam.yaw), pz = cam.tz + cam.dist * cp * Math.cos(cam.yaw);
+  let py = cam.ty + cam.dist * Math.sin(cam.pitch);
+  if (W){ const g = W.surfAt(px, pz) + 3; if (py < g) py = g; }   // 不鑽進山裡、水裡
+  camera.position.set(px, py, pz);
+  camera.lookAt(cam.tx, cam.ty, cam.tz);
+  const nr = clamp(cam.dist * 0.02, 0.5, 8);
+  if (Math.abs(camera.near - nr) > nr * 0.05){ camera.near = nr; camera.updateProjectionMatrix(); }
   camera.updateMatrixWorld();
-  scene.fog.near = cam.dist * 0.9; scene.fog.far = cam.dist * 2.8;
+  const fk = lightSt ? lightSt.fk : 1;
+  scene.fog.near = Math.max(60, cam.dist * 0.9) * fk; scene.fog.far = Math.max(250, cam.dist * 2.8) * fk;
 }
 // 全島總覽的距離：直式手機畫面比較窄，要拉遠一點才放得下整座島
 function overDist(){
   const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * Math.max(0.3, vw / Math.max(1, vh));
-  return clamp(ISL.R * 1.12 / Math.min(tv * 1.25, th), 120, DIST_MAX);
+  return clamp(islandR() * 1.08 / Math.min(tv * 1.25, th), 150, DIST_MAX);
 }
 function overview(now){
-  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.82 };
+  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.68 };
   if (now){ Object.assign(cam, to); cam.anim = null; updateCamera(); return; }
   cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to, t: 0 };
 }
 function camAnimTick(dt){
   const a = cam.anim; if (!a) return;
-  a.t = Math.min(1, a.t + dt / 0.7);
+  a.t = Math.min(1, a.t + dt / 0.8);
   const k = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2;
   for (const key in a.to) cam[key] = a.from[key] + (a.to[key] - a.from[key]) * k;
   if (a.t >= 1) cam.anim = null;
 }
-// 螢幕上一點對到海平面（y = 0）的哪裡：平移、縮放時讓手指下的那一點跟著手指走
+// 螢幕上一點對到「看的中心點那個高度」的哪裡：平移、縮放時讓手指下的那一點跟著手指走
 const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2();
 function groundAt(px, py){
   updateCamera();
   _ndc.set(px / vw * 2 - 1, -(py / vh) * 2 + 1); _ray.setFromCamera(_ndc, camera);
   const o = _ray.ray.origin, d = _ray.ray.direction;
   if (d.y > -0.03) return null;
-  const t = -o.y / d.y;
+  const t = (cam.ty - o.y) / d.y;
   return { x: o.x + d.x * t, z: o.z + d.z * t };
 }
 function anchorTo(wp, px, py){
@@ -322,7 +251,11 @@ $id('tabs').addEventListener('click', e => {
   cat = cat === b.dataset.cat ? '' : b.dataset.cat; renderTabs(); placeHome();
 });
 // 「全島總覽」按鈕放在工具列上方
-function placeHome(){ const h = $id('tools').getBoundingClientRect().height; $id('homeBtn').style.bottom = (h + 12) + 'px'; }
+function placeHome(){
+  const h = $id('tools').getBoundingClientRect().height, tb = $id('timeBar');
+  tb.style.bottom = (h + 10) + 'px';
+  $id('homeBtn').style.bottom = (h + 12 + (tb.hidden ? 0 : tb.getBoundingClientRect().height + 10)) + 'px';
+}
 function updateHud(){
   if (!S) return;
   const t = Math.floor(S.time);
@@ -352,6 +285,23 @@ function openModal(html, onBind){
 }
 function closeModal(){ modal.hidden = true; card.innerHTML = ''; }
 
+/* ================= 畫面時間（測試用）：拉動只改光線，不改存檔裡的遊戲時間 ================= */
+const hmMin = m => { m = Math.floor(((m % 1440) + 1440) % 1440); return p2(Math.floor(m / 60)) + ':' + p2(m % 60); };
+const timeBar = $id('timeBar'), tbRange = $id('tbRange');
+function tbDraw(){
+  tbRange.value = Math.floor(lightMin());
+  $id('tbTxt').textContent = VIEW.lock ? `固定在 ${hmMin(VIEW.min)}` : `跟著遊戲時間（${hmMin(lightMin())}）`;
+  timeBar.querySelectorAll('[data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === 'game' ? String(!VIEW.lock) : String(VIEW.lock && +b.dataset.t === VIEW.min)));
+}
+function openTimeBar(){ timeBar.hidden = false; tbDraw(); placeHome(); }
+tbRange.addEventListener('input', () => { VIEW.lock = true; VIEW.min = +tbRange.value; tbDraw(); });
+timeBar.addEventListener('click', e => {
+  const b = e.target.closest('[data-t]');
+  if (b){ if (b.dataset.t === 'game') VIEW.lock = false; else { VIEW.lock = true; VIEW.min = +b.dataset.t; } tbDraw(); return; }
+  if (e.target.closest('#tbClose')){ timeBar.hidden = true; placeHome(); }
+});
+setInterval(() => { if (!timeBar.hidden && !VIEW.lock) tbDraw(); }, 1000);
+
 /* ================= ☰ 選單 ================= */
 const mainMenu = $id('mainMenu');
 function menuHtml(){
@@ -362,6 +312,7 @@ function menuHtml(){
     (bk ? mi('bk', '↩︎', '找回之前的進度', `<span class="n">${bk}</span>`) : '') +
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
+    mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
     '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
 }
@@ -381,7 +332,8 @@ mainMenu.addEventListener('click', e => {
   if (k === 'gfx'){ SET.gfx = SET.gfx === 'eco' ? 'hi' : 'eco'; setSave(); applyGfx(); drawMenu(); toast(SET.gfx === 'eco' ? '省電畫質：解析度和影子降低，比較不燙' : '高畫質', false, 2600); return; }
   if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
   closeMenu();
-  if (k === 'bk') backupCard();
+  if (k === 'time') openTimeBar();
+  else if (k === 'bk') backupCard();
   else if (k === 'name') renameCard();
   else if (k === 'out') logoutCard();
   else if (k === 'adm'){ ADM.from = 'game'; adminGate(); }
@@ -1063,7 +1015,7 @@ function welcome(){
   openModal(`<h2>歡迎，小園長！</h2>
     <p>這是你專屬的小島，每個人的島都長得不一樣。</p>
     <p class="sm-p">・單指拖曳：旋轉視角<br>・雙指：縮放、移動<br>・右下角「全島總覽」：回到看得到整座島的位置</p>
-    <p class="sm-p">現在還是一座空島，恐龍和公園建築之後的版本才會出現。進度會自動存到雲端。</p>
+    <p class="sm-p">現在是畫面試驗版：可以看看小島的山、火山、河、湖和森林；建築和恐龍之後的版本才會出現。進度會自動存到雲端。</p>
     <div class="row"><button class="btn primary" data-a="ok">開始</button></div>`, c => { c.querySelector('[data-a="ok"]').onclick = closeModal; });
 }
 // 改名字（玩家名）
@@ -1135,7 +1087,21 @@ window.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.
 /* ================= 主迴圈 =================
    省電：手機、平板固定每秒畫 30 張（操作中也一樣；電腦每秒 60 張）。
    遊戲時間只在「已讀完存檔、沒有視窗開著」時前進；關掉遊戲就暫停，不做離線累積。 */
-let lastT = performance.now(), nextDue = 0, hudAcc = 0, fpsN = 0, fpsT = 0, clockT = 0;
+let lastT = performance.now(), nextDue = 0, hudAcc = 0, fpsN = 0, fpsT = 0, clockT = 0, triMax = 0;
+// 影子：範圍跟著鏡頭看的地方（拉得越近越清楚）；鏡頭、太陽方向、植物細節有變才重畫
+function shadowTick(){
+  const span = Math.round(clamp(cam.dist * 0.75, 45, 300) / 5) * 5, g = span / 16, d = lightSt.dir;
+  const tx = Math.round(cam.tx / g) * g, tz = Math.round(cam.tz / g) * g, ty = Math.round(cam.ty);
+  const key = `${tx},${ty},${tz},${span},${d.x.toFixed(3)},${d.y.toFixed(3)},${d.z.toFixed(3)}`;
+  if (key !== shKey){
+    shKey = key;
+    sun.target.position.set(tx, ty, tz); sun.position.copy(sun.target.position).addScaledVector(d, 450);
+    SC.left = -span; SC.right = span; SC.top = span; SC.bottom = -span; SC.updateProjectionMatrix();
+    sun.shadow.normalBias = span / 450;
+    shDirty = true;
+  }
+  if (shDirty){ renderer.shadowMap.needsUpdate = true; shDirty = false; }
+}
 function frameDue(now){
   const gap = 1000 / 30;
   if (now < nextDue - 8.5) return false;
@@ -1151,13 +1117,20 @@ function frame(now){
     S.time += dt * MIN_PER_SEC; S.meta.play = (S.meta.play || 0) + dt;
     if (S.time >= 1440){ S.time -= 1440; S.day++; }
   }
+  PK.wind.value = clockT;
+  lightSt = SKY.apply(lightMin());
+  if (W) W.tick(clockT, dt, lightSt.night);
   camAnimTick(dt);
-  seaTick(clockT, dt);
   updateCamera();
-  if (shDirty){ renderer.shadowMap.needsUpdate = true; shDirty = false; }
+  SKY.follow(camera);
+  if (PL && PL.update(camera.position)) shDirty = true;
+  shadowTick();
   renderer.render(scene, camera);
-  fpsN++;
-  if (now - fpsT >= 1000){ $id('fps').textContent = Math.round(fpsN * 1000 / (now - fpsT)) + ' fps'; fpsN = 0; fpsT = now; }
+  fpsN++; triMax = Math.max(triMax, renderer.info.render.triangles);
+  if (now - fpsT >= 1000){
+    $id('fps').textContent = `${Math.round(fpsN * 1000 / (now - fpsT))} fps · ${(triMax / 10000).toFixed(1)} 萬三角形`;
+    fpsN = 0; fpsT = now; triMax = 0;
+  }
   hudAcc += dt; if (hudAcc > 0.5){ hudAcc = 0; updateHud(); }
 }
 
@@ -1166,12 +1139,12 @@ applyGfx();
 renderTabs(); placeHome();
 window.addEventListener('resize', placeHome);
 $id('fps').hidden = !SET.fps;
-// 登入前先放一座展示用的島當背景（不存檔）
-S = newPark(); S.seed = 20261107; buildIsland(S.seed); overview(true); updateHud();
-{ const rem = readRem(); if (rem) startPlayer(rem); else showLogin(); }
+// 登入前先放一座展示用的島當背景（不存檔）；這台記得玩家的話直接讀他的島，不用多蓋一座
+S = newPark(); S.seed = 20261107; S.time = 600;
+{ const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { get S(){ return S; }, SV, cam, serialize, migrate };
+window.__park = { get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>
