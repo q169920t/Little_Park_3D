@@ -10,8 +10,9 @@
 
 ## 檔案
 - `程式碼.js`：後端（玩家登入、邀請碼、管理員後台、存讀檔到雲端硬碟「小園長存檔」、每日備份 30 天、被換掉的進度 5 份、裝置接手）。
-- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Plants.html`（五層植被）、`Sky.html`（時間、光影、天空）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
-- 各檔案共用全域物件 `window.PK`（`PK.island`、`PK.plants`、`PK.sky`、`PK.util`、`PK.wind`）。
+- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Trees.html`（樹木：使用者提供的熱帶與侏羅紀樹種原型）、`Plants.html`（把樹木和低矮植物種到島上）、`Sky.html`（時間、光影、天空）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
+- 各檔案共用全域物件 `window.PK`（`PK.island`、`PK.trees`、`PK.plants`、`PK.sky`、`PK.util`、`PK.wind`）。
+- `Trees.html` 前半段是從原型（https://claude.ai/artifact/WmxzSMPF2BuYaVvZDMb3sb ，「小市長 熱帶與侏羅紀樹種」）直接搬來的程式，只改了 three.js r128 → r158 的顏色寫法；要改樹的外觀時優先改原型那邊的參數，後半段是小園長加的「烘成遊戲網格」。
 - `appsscript.json`：專案設定（台北時區、V8、執行身分我、任何人可存取）。`.clasp.json`：clasp 對應的雲端專案，不要動。
 - `specs/`：規格檔（`.md`）與預覽檔（`.html`），**不上傳到 Apps Script**（`.claspignore` 已排除）。
 - `更新紀錄.md`：每輪「這次改了什麼」的累積紀錄，最新的寫在最上面。
@@ -66,6 +67,7 @@
 
 ## 美術規範（摘要）
 - 電影感低多邊形（`flatShading`），所有物件用程式產生，不用外部模型檔。
+- **樹木例外**（使用者決定）：照原型用程式畫的葉片卡貼圖和樹皮花紋（不是平面著色），近看每棵約 120 面、遠處約 60 面；9 種樹：棕櫚、筆筒樹、南洋杉、吉貝木棉、龍腦香、巨杉、智利南洋杉、巨型銀杏、鱗木。季節先固定夏天。
 - 介面：科技灰 `#536B79`、建築白 `#E3E1D4`、叢林綠 `#183C2D`；警示黃 `#D5A33D`、危險紅 `#C64A36` 只用在警報。
 
 ## 自動推送（GitHub Actions）
