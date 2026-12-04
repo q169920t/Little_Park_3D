@@ -35,7 +35,7 @@ function create(scene, renderer, sun, hemi){
         #include <colorspace_fragment>
       }`
   }));
-  dome.scale.setScalar(1700); dome.renderOrder = -10; dome.frustumCulled = false;
+  dome.scale.setScalar(1700); dome.renderOrder = -10; dome.frustumCulled = false; dome.userData.cat = 'terrain';
   scene.add(dome);
   // 星星（只有晚上看得到）
   const sp = [], R = PK.util.rng(77);
@@ -45,7 +45,7 @@ function create(scene, renderer, sun, hemi){
   }
   const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
   const stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#E8EEFF', size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
-  stars.frustumCulled = false; stars.renderOrder = -9;
+  stars.frustumCulled = false; stars.renderOrder = -9; stars.userData.cat = 'terrain';
   scene.add(stars);
 
   const st = { night: 0, fk: 1, dir: new THREE.Vector3(0, 1, 0), key: '' };

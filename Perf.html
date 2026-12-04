@@ -1,0 +1,80 @@
+<script>
+/* 小園長：面數與繪製次數量測（只在測試網址用；☰ 選單「面數報告」和 tools/measure.mjs 共用這一份）
+   做法：依 userData.cat 把畫面分類，一類一類單獨畫一遍（含影子重畫的那一格），讀 renderer.info。
+   有些植物網格把同一種樹的 3～4 種外形併在一起，每棵只顯示自己那一款，其他款在顯示卡上被丟掉；
+   那些網格用 userData.vars 標記，「有效三角形」會扣掉被丟掉的部分。 */
+(() => {
+'use strict';
+const PK = window.PK;
+const CATS = ['terrain', 'plants', 'dino', 'building', 'people', 'fx'];
+const catOf = o => { for (let n = o; n; n = n.parent) if (n.userData && n.userData.cat) return n.userData.cat; return 'fx'; };
+const triOf = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
+// 這個網格這一遍實際會畫幾次、多少個三角形（instanced 看 count；被丟掉的外形另外算）
+function meshTris(m){
+  const n = m.isInstancedMesh ? m.count : 1;
+  const all = triOf(m.geometry) * n;
+  const v = m.userData.vars || 1;
+  return { all, eff: all / v };
+}
+function measure(renderer, scene, camera, gfx){
+  const info = renderer.info, auto = info.autoReset; info.autoReset = false;
+  const objs = [];
+  scene.traverse(o => { if ((o.isMesh || o.isPoints || o.isLine) && o.geometry) objs.push(o); });
+  const vis = objs.map(o => o.visible);
+  const sm = renderer.shadowMap;
+  const res = { cats: {}, total: { tri: 0, effTri: 0, calls: 0, sTri: 0, sCalls: 0 }, gfx };
+  const pass = (shadow) => {
+    info.reset();
+    sm.needsUpdate = !!shadow;
+    renderer.render(scene, camera);
+    return { tri: info.render.triangles, calls: info.render.calls };
+  };
+  for (const c of CATS){
+    objs.forEach((o, i) => { o.visible = vis[i] && catOf(o) === c; });
+    // 同一個畫面再畫一遍影子：這一遍的差就是影子重畫要多花的
+    const a = pass(false), b = pass(true);
+    // 被丟掉的外形（只有真的畫出來的才算）
+    let hid = 0, hidS = 0;
+    objs.forEach((o, i) => {
+      if (!o.visible || !o.userData.vars) return;
+      const t = meshTris(o); hid += t.all - t.eff;
+      if (o.castShadow) hidS += t.all - t.eff;
+    });
+    const r = { calls: a.calls, tri: a.tri, effTri: a.tri - hid, sCalls: b.calls - a.calls, sTri: b.tri - a.tri, sEffTri: b.tri - a.tri - hidS };
+    res.cats[c] = r;
+    res.total.calls += r.calls + r.sCalls; res.total.tri += r.tri + r.sTri; res.total.effTri += r.effTri + r.sEffTri;
+    res.total.sCalls += r.sCalls; res.total.sTri += r.sTri;
+  }
+  objs.forEach((o, i) => { o.visible = vis[i]; });
+  pass(true);   // 全部放回來重畫一遍，影子快取也恢復成完整的
+  info.autoReset = auto; info.reset();
+  const B = PK.budget, lim = B.total[gfx === 'eco' ? 'eco' : 'hi'], k = lim.calls / B.total.hi.calls;
+  for (const c of CATS){ const r = res.cats[c]; r.limit = Math.round(B.calls[c] * k); r.calls2 = r.calls + r.sCalls; }
+  res.limit = lim;
+  return res;
+}
+const fmt = n => n >= 10000 ? (n / 10000).toFixed(1) + ' 萬' : String(Math.round(n));
+// 給 ☰ 選單用的報告 HTML：超過上限紅字、超過 80% 黃字
+function html(res){
+  const B = PK.budget, cls = (v, lim) => v > lim ? ' style="color:#C64A36;font-weight:700"' : v > lim * B.warnAt ? ' style="color:#D5A33D"' : '';
+  const rows = CATS.filter(c => res.cats[c].calls2 || c === 'terrain' || c === 'plants').map(c => {
+    const r = res.cats[c];
+    return `<tr><td>${B.cats[c]}</td><td>${fmt(r.effTri + r.sEffTri)}</td><td${cls(r.calls2, r.limit)}>${r.calls} + ${r.sCalls}<small> / ${r.limit}</small></td></tr>`;
+  }).join('');
+  const T = res.total, L = res.limit;
+  return `<table style="width:100%;font-size:13px;border-collapse:collapse"><tr style="text-align:left;opacity:.7"><th>類別</th><th>三角形</th><th>繪製：畫面＋影子 / 上限</th></tr>${rows}
+    <tr style="border-top:1px solid #8884"><td><b>合計</b></td><td${cls(T.effTri, L.tri)}>${fmt(T.effTri)}<small> / ${fmt(L.tri)}</small></td><td${cls(T.calls, L.calls)}>${T.calls - T.sCalls} + ${T.sCalls}<small> / ${L.calls}</small></td></tr></table>
+    <p class="sm-p">以現在畫面的角度、鏡頭移動中（含影子重畫）量的。三角形是「有效」的：同一種樹的幾種外形併在一起畫時，沒用到的外形不算。</p>`;
+}
+// 單件物件超標警告（主控台，只有測試網址）：name 物件名稱、tris 實際三角形、limit 該級預算
+// 登入前就會蓋島，那時還不知道是不是測試網址，所以先記著，確定是測試網址才一次印出
+const pending = [];
+function warn(name, tris, limit){
+  if (!limit || tris <= limit || PK.isDev === false) return;
+  const msg = `[面數超標] ${name}：${Math.round(tris)} 面，預算 ${limit} 面`;
+  if (PK.isDev) console.warn(msg); else pending.push(msg);
+}
+function flush(isDev){ PK.isDev = !!isDev; if (isDev) pending.splice(0).forEach(m => console.warn(m)); else pending.length = 0; }
+PK.perf = { measure, html, warn, flush, CATS };
+})();
+</script>
