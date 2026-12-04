@@ -1,0 +1,945 @@
+<script>
+/* 小園長：樹木（熱帶與侏羅紀樹種）
+   來源：使用者提供的「小市長 熱帶與侏羅紀樹種」原型（輕量寫實版 120 面／60 面），程式照原型直接搬過來；
+   只改了 r128 → r158 的顏色寫法。最後面是小園長加的「烘成遊戲網格」部分。
+   共 9 種：棕櫚、筆筒樹、南洋杉、吉貝木棉、龍腦香、巨杉、智利南洋杉、巨型銀杏、鱗木；每種 4 種外觀；季節先固定夏天。 */
+(function(){
+'use strict';
+const V3 = THREE.Vector3, DEG = Math.PI/180, UP = new V3(0,1,0);
+const U = { time:{value:0}, wind:{value:0.13}, snow:{value:0} };
+const S = { style:'lite3', mode:'styles', sp:0, streetSp:-1, season:'summer', stage:2, wind:true };
+const C = h => new THREE.Color(h);   // r158 會自動把 #色碼 轉成線性色彩
+
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function rand3(R){return new V3(R()*2-1,R()*2-1,R()*2-1)}
+function inSphere(R){let v;do{v=rand3(R)}while(v.lengthSq()>1);return v}
+function perp(d){const a=Math.abs(d.y)<0.9?UP:new V3(1,0,0);return new V3().crossVectors(d,a).normalize()}
+function rotateAway(d,ang,az){const u=perp(d),v=new V3().crossVectors(d,u).normalize();
+  const p=u.multiplyScalar(Math.cos(az)).addScaledVector(v,Math.sin(az));
+  return d.clone().multiplyScalar(Math.cos(ang)).addScaledVector(p,Math.sin(ang)).normalize()}
+
+/* ---------------- textures (drawn on canvas) ---------------- */
+function cv(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
+function tx(c,rep){const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;
+  if(rep){t.wrapS=t.wrapT=THREE.RepeatWrapping}return t}
+function hexMul(h,f){const c=new THREE.Color(h);c.r=Math.min(1,c.r*f);c.g=Math.min(1,c.g*f);c.b=Math.min(1,c.b*f);return '#'+c.getHexString()}
+const LEAFTONES=['#f2f6ee','#e4ebdd','#ffffff','#dbe4d4','#eef3e9'];
+function leaf(g,x,y,ang,L,W,shape,tone){
+  g.save();g.translate(x,y);g.rotate(ang);g.beginPath();g.moveTo(0,0);
+  if(shape==='obo'){g.bezierCurveTo(W*.45,-L*.2,W*1.05,-L*.75,0,-L);g.bezierCurveTo(-W*1.05,-L*.75,-W*.45,-L*.2,0,0)}
+  else if(shape==='lance'){g.bezierCurveTo(W*.7,-L*.2,W*.45,-L*.75,0,-L);g.bezierCurveTo(-W*.45,-L*.75,-W*.7,-L*.2,0,0)}
+  else{g.bezierCurveTo(W*.95,-L*.22,W*.65,-L*.82,0,-L);g.bezierCurveTo(-W*.65,-L*.82,-W*.95,-L*.22,0,0)}
+  const gr=g.createLinearGradient(-W*.5,0,W*.5,0);const t=tone||LEAFTONES[(Math.random()*5)|0];
+  gr.addColorStop(0,hexMul(t,.86));gr.addColorStop(.5,t);gr.addColorStop(1,hexMul(t,.78));
+  g.fillStyle=gr;g.fill();g.strokeStyle='rgba(120,135,112,.55)';g.lineWidth=1;g.stroke();
+  if(L>14){g.beginPath();g.moveTo(0,0);g.lineTo(0,-L*.92);g.strokeStyle='rgba(150,165,140,.7)';g.lineWidth=Math.max(.8,L/40);g.stroke()}
+  g.restore()}
+function stem(g,pts,w,col){g.beginPath();g.moveTo(pts[0][0],pts[0][1]);
+  if(pts.length===3)g.quadraticCurveTo(pts[1][0],pts[1][1],pts[2][0],pts[2][1]);else for(let i=1;i<pts.length;i++)g.lineTo(pts[i][0],pts[i][1]);
+  g.strokeStyle=col||'#c9d0bd';g.lineWidth=w;g.lineCap='round';g.stroke()}
+function pinna(g,x0,y0,ang,len,pairs,lL,lW,shape){ // a pinnate leaf: rachis + leaflet pairs
+  const dx=Math.sin(ang),dy=-Math.cos(ang);
+  stem(g,[[x0,y0],[x0+dx*len,y0+dy*len]],Math.max(1,len/60));
+  for(let i=0;i<pairs;i++){const t=.15+.85*i/pairs;const px=x0+dx*len*t,py=y0+dy*len*t;
+    const s=1-.25*Math.abs(t-.55);
+    leaf(g,px,py,ang+1.0,lL*s,lW*s,shape);leaf(g,px,py,ang-1.0,lL*s,lW*s,shape)}
+  leaf(g,x0+dx*len,y0+dy*len,ang,lL*.9,lW*.9,shape)}
+
+const LEAF_DRAW={
+  sequoia(g){for(let b=0;b<5;b++){const a=-.7+b*.35,L=190,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[128,252],[128+dx*L,252+dy*L]],2,'#8a6a52');
+      for(let q=.1;q<1;q+=.05){const px=128+dx*L*q,py=252+dy*L*q;for(let k=0;k<3;k++){g.beginPath();g.ellipse(px+(Math.random()-.5)*14,py+(Math.random()-.5)*10,4,6,a,0,6.28);g.fillStyle=LEAFTONES[(Math.random()*5)|0];g.fill()}}}},
+  monkey(g){for(let b=0;b<4;b++){const a=-.6+b*.4,L=200,dx=Math.sin(a),dy=-Math.cos(a);for(let q=0;q<1;q+=.025){g.beginPath();g.arc(128+dx*L*q,252+dy*L*q,7,0,6.28);g.fillStyle=LEAFTONES[(Math.random()*5)|0];g.fill()}}},
+  ginkgo(g){const fan=(x,y,a,r)=>{g.save();g.translate(x,y);g.rotate(a);g.beginPath();g.moveTo(0,0);g.lineTo(-2,-r*.45);g.arc(0,-r*.45,r*.55,Math.PI*1.1,Math.PI*1.9);g.lineTo(2,-r*.45);g.closePath();
+      g.fillStyle=LEAFTONES[(Math.random()*5)|0];g.fill();g.strokeStyle='rgba(120,135,112,.6)';g.lineWidth=1;g.stroke();g.beginPath();g.moveTo(0,-r);g.lineTo(0,-r*.7);g.stroke();g.restore()};
+    for(const [x0,a,L] of [[128,0,215],[100,-.6,160],[156,.62,150]]){const dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[x0,252],[x0+dx*L,252+dy*L]],2.4,'#9a8a6a');
+      for(let i=0;i<5;i++){const t=.2+.8*i/5,px=x0+dx*L*t,py=252+dy*L*t;for(let k=0;k<4;k++)fan(px,py,a+(k-1.5)*.55,40)}}},
+  lepido(g){for(let k=0;k<26;k++){const a=-1.3+k*.1+(Math.random()-.5)*.1,L=150+Math.random()*90;g.beginPath();g.moveTo(128,250);g.quadraticCurveTo(128+Math.sin(a)*L*.5,250-Math.cos(a)*L*.6,128+Math.sin(a)*L,250-Math.cos(a)*L*.8+20);
+      g.strokeStyle=LEAFTONES[k%5];g.lineWidth=3;g.lineCap='round';g.stroke()}},
+  palm(g){for(let k=0;k<5;k++){const a=-1+k*.5,L=210;const dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[128,252],[128+dx*L,252+dy*L]],2,'#b2aa8a');
+      for(let q=.1;q<1;q+=.07)for(const sd of [1,-1])leaf(g,128+dx*L*q,252+dy*L*q,a+sd*.75,46*(1-q*.5),5,'lance')}},
+  fern(g){for(let k=0;k<4;k++){const a=-.8+k*.53,L=200,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[128,252],[128+dx*L,252+dy*L]],1.8,'#9a8a6a');
+      for(let q=.12;q<1;q+=.09)for(const sd of [1,-1])leaf(g,128+dx*L*q,252+dy*L*q,a+sd*1.0,34*(1-q*.6),9,'obo')}},
+  araucaria(g){for(let k=0;k<5;k++){const a=-.9+k*.45,L=200,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[128,252],[128+dx*L,252+dy*L]],2,'#8a7a62');
+      for(let q=.1;q<1;q+=.08)for(const sd of [1,-1]){const ang=a+sd*1.15,l=40*(1-q*.6);for(let r=0;r<l;r+=3){g.beginPath();g.arc(128+dx*L*q+Math.sin(ang)*r,252+dy*L*q-Math.cos(ang)*r,2.6,0,6.28);g.fillStyle=LEAFTONES[(Math.random()*5)|0];g.fill()}}}},
+  kapok(g){for(const [x,y] of [[80,105],[175,95],[128,165]]){stem(g,[[128,252],[x,y]],2.2,'#b0a890');
+      for(let i=0;i<7;i++){const a=-1.6+i*.53;leaf(g,x,y,a,i===3?62:i===2||i===4?54:42,15,'lance')}}},
+  dipt(g){for(const [x0,a,L] of [[128,0,215],[100,-.6,160],[156,.62,150]]){const dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[x0,252],[x0+dx*L,252+dy*L]],2.2,'#a09070');
+      for(let i=0;i<5;i++){const t=.2+.8*i/5;leaf(g,x0+dx*L*t,252+dy*L*t,a+(i%2?1:-1)*.7,58-i*3,27-i,'')}leaf(g,x0+dx*L,252+dy*L,a,52,24,'')}},
+  camphor(g){for(const [x0,a,L] of [[128,0,215],[104,-.6,160],[154,.62,150],[120,-.25,120]]){const dx=Math.sin(a),dy=-Math.cos(a);
+      stem(g,[[x0,252],[x0+dx*L,252+dy*L]],2,'#9a8a6a');
+      for(let i=0;i<7;i++){const t=.18+.82*i/7;const px=x0+dx*L*t,py=252+dy*L*t;leaf(g,px,py,a+(i%2?1:-1)*.75,44-i*2,18-i,'')}
+      leaf(g,x0+dx*L,252+dy*L,a,38,16,'')}},
+  banyan(g){for(let b=0;b<6;b++){const a=-.9+b*.36+(Math.random()-.5)*.2,L=110+Math.random()*100,x0=128,dx=Math.sin(a),dy=-Math.cos(a);
+      stem(g,[[x0,252],[x0+dx*L,252+dy*L]],1.8,'#9a9384');
+      for(let k=0;k<9;k++){const t=.2+.8*k/9;leaf(g,x0+dx*L*t,252+dy*L*t,a+(k%2?1:-1)*(.6+Math.random()*.5),24,12,'obo')}}},
+  fir(g){for(let b=0;b<5;b++){const a=-.6+b*.3,L=200,x0=128,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[x0,252],[x0+dx*L,252+dy*L]],1.6,'#8a8070');
+      for(let k=4;k<L;k+=3){const px=x0+dx*k,py=252+dy*k;for(const sd of [1,-1]){const na=a+sd*1.0;g.beginPath();g.moveTo(px,py);g.lineTo(px+Math.sin(na)*9,py-Math.cos(na)*9);g.strokeStyle=LEAFTONES[(Math.random()*5)|0];g.lineWidth=2.2;g.lineCap='round';g.stroke()}}}},
+  hinoki(g){const br=(x,y,a,L,dp)=>{const ex=x+Math.sin(a)*L,ey=y-Math.cos(a)*L;g.beginPath();g.moveTo(x,y);g.lineTo(ex,ey);g.strokeStyle=LEAFTONES[(Math.random()*5)|0];g.lineWidth=dp?3.2:4.6;g.lineCap='round';g.stroke();
+      for(let q=.12;q<1;q+=.1){const px=x+(ex-x)*q,py=y+(ey-y)*q;g.beginPath();g.ellipse(px,py,dp?2.6:3.4,dp?3.2:4,a,0,6.28);g.fillStyle=LEAFTONES[(Math.random()*5)|0];g.fill()}
+      if(dp<2)for(let q=.2,sd=1;q<.95;q+=.16,sd=-sd)br(x+(ex-x)*q,y+(ey-y)*q,a+sd*.75,L*(.48-.25*q),dp+1)};
+    for(const a of [-.55,-.2,.15,.5])br(128,250,a,190,0)},
+  pandan(g){for(let k=0;k<7;k++){const a=-1.1+k*.37;const L=200;g.save();g.translate(128,250);g.rotate(a);g.beginPath();g.moveTo(-9,0);g.lineTo(-2,-L);g.lineTo(2,-L);g.lineTo(9,0);g.closePath();
+      g.fillStyle=LEAFTONES[k%5];g.fill();g.strokeStyle='rgba(120,135,112,.6)';g.lineWidth=1;g.stroke();g.restore()}},
+  bamboo(g){for(let b=0;b<4;b++){const a=-.7+b*.45,L=170,x0=128,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[x0,252],[x0+dx*L,252+dy*L]],1.4,'#a9a98a');
+      for(let k=0;k<5;k++){const t=.3+.7*k/5;leaf(g,x0+dx*L*t,252+dy*L*t,a+(k%2?1:-1)*.9,62,9,'lance')}}},
+  koel(g){ // 台灣欒樹: bipinnate
+    for(const [x,a,s] of [[128,0,1],[110,-.5,.75],[150,.55,.7]]){
+      const L=200*s; const dx=Math.sin(a),dy=-Math.cos(a);
+      stem(g,[[x,250],[x+dx*L,250+dy*L]],2.2);
+      for(let i=0;i<5;i++){const t=.18+.8*i/5;const px=x+dx*L*t,py=250+dy*L*t;
+        pinna(g,px,py,a+1.05,56*s,4,22*s,10*s);pinna(g,px,py,a-1.05,56*s,4,22*s,10*s)}
+      leaf(g,x+dx*L,250+dy*L,a,26*s,11*s)}},
+  cherry(g){ // 櫻花：卵形有鋸齒的單葉，互生在短枝上
+    for(const [x0,a,L] of [[128,0,210],[110,-.55,160],[150,.6,150],[128,-.2,120]]){const dx=Math.sin(a),dy=-Math.cos(a);
+      stem(g,[[x0,252],[x0+dx*L,252+dy*L]],2,'#8a6a5a');
+      for(let i=0;i<6;i++){const t=.2+.8*i/6;const px=x0+dx*L*t,py=252+dy*L*t;const sd=i%2?1:-1;leaf(g,px,py,a+sd*.85,40-i*2,19-i,'')}
+      leaf(g,x0+dx*L,252+dy*L,a,34,16,'')}},
+  cassia(g){ // 阿勃勒: big pinnate leaflets
+    pinna(g,150,252,-.35,175,4,62,28);pinna(g,110,252,.3,190,4,70,32);},
+  delonix(g){ // 鳳凰木: fine bipinnate, fern-like
+    for(const [x,a,s] of [[128,0,1],[100,-.55,.8],[158,.6,.78]]){
+      const L=215*s,dx=Math.sin(a),dy=-Math.cos(a);stem(g,[[x,252],[x+dx*L,252+dy*L]],1.8);
+      for(let i=0;i<9;i++){const t=.1+.88*i/9;const px=x+dx*L*t,py=252+dy*L*t;
+        for(const sd of [1,-1]){const pa=a+sd*1.1,pl=52*s*(1-.3*Math.abs(t-.5));
+          const ex=px+Math.sin(pa)*pl,ey=py-Math.cos(pa)*pl;stem(g,[[px,py],[ex,ey]],.9);
+          for(let k=1;k<=12;k++){const q=k/12;const lx=px+(ex-px)*q,ly=py+(ey-py)*q;
+            leaf(g,lx,ly,pa+1.3,6,3,'',null);leaf(g,lx,ly,pa-1.3,6,3,'',null)}}}}},
+  taxodium(g){ // 落羽松: flat feathery sprays of needles
+    for(let b=0;b<6;b++){const a=-.8+b*.32+(Math.random()-.5)*.15,L=120+Math.random()*90;
+      const dx=Math.sin(a),dy=-Math.cos(a),x0=128+dx*10,y0=250;
+      stem(g,[[x0,y0],[x0+dx*L,y0+dy*L]],1.6,'#d8cfc0');
+      for(let k=6;k<L;k+=4.2){const px=x0+dx*k,py=y0+dy*k;const nl=12*(1-.5*k/L)+3;
+        for(const sd of [1,-1]){const na=a+sd*1.25;g.beginPath();g.moveTo(px,py);
+          g.lineTo(px+Math.sin(na)*nl,py-Math.cos(na)*nl);g.strokeStyle=LEAFTONES[(Math.random()*5)|0];
+          g.lineWidth=2.6;g.lineCap='round';g.stroke()}}}},
+  terminalia(g){ // 小葉欖仁: rosettes of small obovate leaves
+    const ro=[[70,95],[180,82],[126,150],[60,190],[196,185]];
+    for(const [x,y] of ro)stem(g,[[128,252],[(128+x)/2,(252+y)/2+20],[x,y]],2,'#cfc6b6');
+    for(const [x,y] of ro){const n=6;const a0=Math.random();
+      for(let i=0;i<n;i++)leaf(g,x,y,a0+i/n*Math.PI*2,40,19,'obo')}},
+  tabebuia(g){ // 風鈴木: palmately compound, 5 leaflets
+    for(const [x,y] of [[85,110],[170,95],[128,165]]){stem(g,[[128,252],[x,y]],2.2,'#cfc6b6');
+      for(let i=0;i<5;i++){const a=-1.25+i*.62;const l=i===2?66:(i===1||i===3?56:42);leaf(g,x,y,a,l,19,'lance')}}}
+};
+const leafTex={};
+const leafCanvas={};function getLeafTex(id){if(!leafTex[id]){const c=cv(256,256);LEAF_DRAW[id](c.getContext('2d'));leafCanvas[id]=c;leafTex[id]=tx(c)}return leafTex[id]}
+
+function petals5(g,x,y,r,col,center,rot){g.save();g.translate(x,y);g.rotate(rot||0);
+  for(let i=0;i<5;i++){g.rotate(Math.PI*2/5);g.beginPath();g.ellipse(0,-r*.55,r*.42,r*.6,0,0,Math.PI*2);g.fillStyle=col;g.fill();
+    g.strokeStyle='rgba(0,0,0,.12)';g.lineWidth=.7;g.stroke()}
+  g.beginPath();g.arc(0,0,r*.22,0,Math.PI*2);g.fillStyle=center;g.fill();g.restore()}
+const FLOWER_DRAW={
+  coco:[128,256,g=>{stem(g,[[64,0],[64,40]],5,'#8a7a50');for(const [x,y,r,c] of [[46,62,20,'#7E8F3C'],[80,58,21,'#8A983F'],[62,92,22,'#9C8A3A'],[38,98,19,'#6F8236'],[88,96,20,'#A07A38']]){
+      g.beginPath();g.arc(x,y,r,0,6.28);const gr=g.createRadialGradient(x-r*.4,y-r*.4,2,x,y,r);gr.addColorStop(0,'#C9C27A');gr.addColorStop(1,c);g.fillStyle=gr;g.fill()}}],
+  kpod:[128,256,g=>{for(const [x,l,open] of [[38,150,0],[72,175,1],[100,140,0]]){stem(g,[[x,0],[x,30]],2,'#6a5a46');g.save();g.translate(x,30+l/2);
+      g.beginPath();g.ellipse(0,0,15,l/2,0,0,6.28);g.fillStyle=open?'#7d6a52':'#8c8a5a';g.fill();
+      if(open){for(let k=0;k<9;k++){g.beginPath();g.arc((Math.random()-.5)*26,(Math.random()-.5)*l*.6,9+Math.random()*7,0,6.28);g.fillStyle='rgba(250,248,240,.95)';g.fill()}}g.restore()}}],
+  fiddle:[128,256,g=>{for(const [x,h,r] of [[40,170,16],[70,210,19],[96,150,14]]){g.beginPath();g.moveTo(x,256);g.quadraticCurveTo(x-6,256-h*.5,x,256-h);g.strokeStyle='#7e7a3c';g.lineWidth=6;g.lineCap='round';g.stroke();
+      g.beginPath();for(let t=0;t<16;t+=.2){const rr=r*(1-t/18);g.lineTo(x+rr*Math.cos(t)-r*.0,256-h-r+rr*Math.sin(t)*1)}g.strokeStyle='#8E9A44';g.lineWidth=7;g.stroke();
+      for(let k=0;k<20;k++){g.fillStyle='rgba(120,90,50,.6)';g.fillRect(x-4+Math.random()*8,256-Math.random()*h,2,2)}}}],
+  roots:[128,256,g=>{for(let k=0;k<9;k++){let x=12+k*12+Math.random()*8,y=0;g.beginPath();g.moveTo(x,0);const L=150+Math.random()*106;
+      while(y<L){y+=8;x+=(Math.random()-.5)*3;g.lineTo(x,y)}g.strokeStyle=['#7a6a58','#8c7b66','#6b5c4c'][k%3];g.lineWidth=3+Math.random()*3.5;g.lineCap='round';g.stroke()}}],
+  pfruit:[128,256,g=>{stem(g,[[64,0],[64,30]],3,'#7a6a4a');g.save();g.translate(64,95);g.beginPath();g.ellipse(0,0,40,62,0,0,6.28);
+      const gr=g.createRadialGradient(-12,-18,6,0,0,66);gr.addColorStop(0,'#F7C35A');gr.addColorStop(1,'#D27A2E');g.fillStyle=gr;g.fill();g.clip();
+      g.strokeStyle='rgba(120,60,20,.55)';g.lineWidth=1.6;for(let k=-90;k<90;k+=13){g.beginPath();g.moveTo(-50,k-40);g.lineTo(50,k+40);g.stroke();g.beginPath();g.moveTo(50,k-40);g.lineTo(-50,k+40);g.stroke()}g.restore();
+      for(let k=0;k<5;k++){leaf(g,64,38,(k-2)*.45,26,6,'lance','#9fb27a')}}],
+  koelFlower:[256,256,g=>{stem(g,[[128,256],[128,30]],2.5,'#9a8a52');
+    for(let i=0;i<9;i++){const y=230-i*22,w=(1-i/10)*92;stem(g,[[128,y],[128-w,y-26]],1.4,'#a8995e');stem(g,[[128,y],[128+w,y-24]],1.4,'#a8995e')}
+    for(let i=0;i<620;i++){const t=Math.random();const y=240-t*215;const w=(1-t)*100+8;const x=128+(Math.random()*2-1)*w;
+      g.beginPath();g.arc(x,y,2.6+Math.random()*2.6,0,Math.PI*2);g.fillStyle=['#f6d63a','#ecbf1c','#f9e26c','#e0ab14'][(Math.random()*4)|0];g.fill()}}],
+  koelCap:[256,256,g=>{stem(g,[[128,256],[128,36]],2.4,'#8a6f55');
+    for(let i=0;i<70;i++){const t=Math.random();const y=232-t*190;const w=(1-t)*92+10;const x=128+(Math.random()*2-1)*w;
+      g.save();g.translate(x,y);g.rotate((Math.random()-.5)*.8);g.beginPath();
+      g.moveTo(0,-15);g.bezierCurveTo(15,-12,14,10,0,15);g.bezierCurveTo(-14,10,-15,-12,0,-15);
+      g.fillStyle=['#e98b98','#d6606e','#f2a7a1','#c84d59','#eeb3a0'][(Math.random()*5)|0];g.fill();
+      g.strokeStyle='rgba(120,40,40,.35)';g.lineWidth=1;g.stroke();g.beginPath();g.moveTo(0,-14);g.lineTo(0,14);g.stroke();g.restore()}}],
+  sakura:[256,256,g=>{
+    const bunches=[[90,95],[165,90],[128,160],[80,170],[175,165]];
+    for(let i=0;i<70;i++){const bc=bunches[i%5];const a=Math.random()*6.28,rr=Math.sqrt(Math.random())*42;const x=bc[0]+Math.cos(a)*rr,y=bc[1]+Math.sin(a)*rr;
+      g.save();g.translate(x,y);g.rotate(Math.random()*6.28);const r=15+Math.random()*6;
+      if(Math.random()<.12){g.beginPath();g.ellipse(0,0,r*.35,r*.5,0,0,6.28);g.fillStyle='#E07A98';g.fill();g.restore();continue}
+      for(let k=0;k<5;k++){g.rotate(Math.PI*2/5);g.beginPath();g.moveTo(0,0);g.bezierCurveTo(r*.6,-r*.25,r*.55,-r*1.0,r*.12,-r*.95);
+        g.lineTo(0,-r*.8);g.lineTo(-r*.12,-r*.95);g.bezierCurveTo(-r*.55,-r*1.0,-r*.6,-r*.25,0,0);
+        g.fillStyle=['#F7C6D3','#F3B3C6','#FBDCE4','#EFA6BC'][(Math.random()*4)|0];g.fill();g.strokeStyle='rgba(190,90,120,.35)';g.lineWidth=.8;g.stroke()}
+      g.beginPath();g.arc(0,0,r*.2,0,6.28);g.fillStyle='#C8466E';g.fill();
+      for(let k=0;k<7;k++){const q=k/7*6.28;g.beginPath();g.moveTo(0,0);g.lineTo(Math.cos(q)*r*.42,Math.sin(q)*r*.42);g.strokeStyle='#B03A5E';g.lineWidth=.9;g.stroke()}
+      g.restore()}}],
+  raceme:[128,256,g=>{stem(g,[[64,0],[60,128],[66,252]],2.2,'#93a35a');
+    for(let i=0;i<34;i++){const t=i/34;const y=10+t*235;const r=13*(1-t*.65);const x=64+Math.sin(t*9)*4+(i%2?1:-1)*r*.75;
+      if(t>.82){g.beginPath();g.ellipse(x,y,r*.5,r*.7,0,0,Math.PI*2);g.fillStyle='#d8c03a';g.fill()}
+      else petals5(g,x,y,r,['#f7d21c','#ffdf3f','#f1c40f'][i%3],'#c98a0c',i)}}],
+  cassiaPod:[128,256,g=>{for(const [x,l,c] of [[46,236,'#2f2118'],[80,210,'#3b2a1d'],[63,250,'#241913']]){
+      g.beginPath();g.moveTo(x,4);g.lineTo(x,l);g.strokeStyle=c;g.lineWidth=10;g.lineCap='round';g.stroke();
+      g.beginPath();g.moveTo(x-2,8);g.lineTo(x-2,l-6);g.strokeStyle='rgba(255,230,200,.18)';g.lineWidth=2;g.stroke();
+      for(let y=20;y<l;y+=16){g.beginPath();g.moveTo(x-5,y);g.lineTo(x+5,y);g.strokeStyle='rgba(0,0,0,.35)';g.lineWidth=1;g.stroke()}}
+    stem(g,[[46,0],[63,0],[80,0]],3,'#5a4632')}],
+  dflower:[256,256,g=>{
+    for(let i=0;i<22;i++){const a=Math.random()*Math.PI*2,rr=Math.sqrt(Math.random())*96;const x=128+Math.cos(a)*rr,y=128+Math.sin(a)*rr*.9;
+      g.save();g.translate(x,y);g.rotate(Math.random()*6.28);const r=24*(0.8+Math.random()*.3);
+      for(let k=0;k<5;k++){g.rotate(Math.PI*2/5);g.beginPath();g.moveTo(0,0);g.bezierCurveTo(r*.55,-r*.35,r*.6,-r*1.05,0,-r);g.bezierCurveTo(-r*.6,-r*1.05,-r*.55,-r*.35,0,0);
+        g.fillStyle=k===0?'#f6e9cf':['#e1381b','#ef4b22','#d22e17','#f05f2c'][(Math.random()*4)|0];g.fill();
+        if(k===0){g.strokeStyle='#d0321a';g.lineWidth=1.4;for(let s=-2;s<=2;s++){g.beginPath();g.moveTo(0,-r*.15);g.lineTo(s*r*.12,-r*.8);g.stroke()}}}
+      g.beginPath();g.arc(0,0,3,0,6.28);g.fillStyle='#8a1d0e';g.fill();g.restore()}}],
+  dpod:[128,256,g=>{for(const [x,l,b] of [[44,230,.12],[86,200,-.1]]){g.save();g.translate(x,2);g.rotate(b);
+      g.beginPath();g.moveTo(-8,0);g.quadraticCurveTo(-14,l*.5,-6,l);g.lineTo(8,l);g.quadraticCurveTo(14,l*.5,8,0);g.closePath();
+      g.fillStyle='#5b3b22';g.fill();g.strokeStyle='#3a2414';g.lineWidth=2;g.stroke();g.restore()}}],
+  tflower:[256,256,g=>{
+    for(let i=0;i<30;i++){const a=Math.random()*6.28,rr=Math.sqrt(Math.random())*100;const x=128+Math.cos(a)*rr,y=128+Math.sin(a)*rr;
+      g.save();g.translate(x,y);g.rotate(Math.random()*6.28);const r=17+Math.random()*7;
+      g.beginPath();for(let k=0;k<=40;k++){const t=k/40*6.28;const rad=r*(1+.16*Math.sin(t*5));g.lineTo(Math.cos(t)*rad,Math.sin(t)*rad)}
+      g.fillStyle=['#f7cf16','#ffdb36','#efbd0b','#fbe25a'][(Math.random()*4)|0];g.fill();
+      g.strokeStyle='rgba(160,100,0,.3)';g.lineWidth=1;g.stroke();
+      g.beginPath();g.arc(0,0,r*.35,0,6.28);g.fillStyle='#d79a0a';g.fill();
+      for(let s=0;s<4;s++){g.beginPath();g.moveTo(0,0);g.lineTo(Math.cos(s*1.6)*r*.6,Math.sin(s*1.6)*r*.6);g.strokeStyle='#b4620a';g.lineWidth=1;g.stroke()}
+      g.restore()}}]
+};
+const flowerTex={};
+function getFlowerTex(id){if(!flowerTex[id]){const [w,h,f]=FLOWER_DRAW[id];const c=cv(w,h);f(c.getContext('2d'));flowerTex[id]=tx(c)}return flowerTex[id]}
+
+function barkTexture(base,style){const c=cv(128,256),g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,128,256);
+  for(let i=0;i<(style==='cherry'?300:style==='bamboo'||style==='ring'||style==='scar'||style==='diamond'?0:900);i++){const x=Math.random()*128,y=Math.random()*256,l=style==='fiber'?20+Math.random()*70:style==='smooth'?4+Math.random()*10:8+Math.random()*40;
+    g.strokeStyle=hexMul(base,.55+Math.random()*.8);g.globalAlpha=style==='smooth'?.25:.55;g.lineWidth=style==='fiber'?1+Math.random()*2.5:1+Math.random()*2;
+    g.beginPath();g.moveTo(x,y);g.lineTo(x+(Math.random()-.5)*4,y+l);g.stroke();
+    g.beginPath();g.moveTo(x+128,y);g.lineTo(x+128,y+l);g.stroke();}
+  if(style==='diamond'){g.globalAlpha=1;for(let y=-16,row=0;y<272;y+=16,row++)for(let x=(row%2)*12-12;x<140;x+=24){g.beginPath();g.moveTo(x,y-9);g.lineTo(x+10,y);g.lineTo(x,y+9);g.lineTo(x-10,y);g.closePath();
+      g.fillStyle=hexMul(base,1.25+.15*Math.random());g.fill();g.strokeStyle=hexMul(base,.55);g.lineWidth=1.6;g.stroke();g.beginPath();g.arc(x,y-2,1.6,0,6.28);g.fillStyle=hexMul(base,.5);g.fill()}}
+  if(style==='scar'){g.globalAlpha=1;for(let y=-10,row=0;y<270;y+=26,row++)for(let x=(row%2)*16-16;x<140;x+=32){g.beginPath();g.ellipse(x,y,9,12,0,0,6.28);g.fillStyle=hexMul(base,1.7);g.fill();
+      g.beginPath();g.ellipse(x,y+1,5,7,0,0,6.28);g.fillStyle=hexMul(base,.7);g.fill()}}
+  if(style==='ring'){g.globalAlpha=.7;for(let y=0;y<256;y+=9){g.fillStyle=hexMul(base,1.35);g.fillRect(0,y,128,2);g.fillStyle=hexMul(base,.7);g.fillRect(0,y+2,128,1)}}
+  if(style==='bamboo'){g.globalAlpha=1;g.fillStyle=base;g.fillRect(0,0,128,256);g.globalAlpha=.35;for(let i=0;i<60;i++){g.fillStyle=hexMul(base,.85+Math.random()*.3);g.fillRect(Math.random()*128,0,1.5,256)}
+    g.globalAlpha=1;for(let y=0;y<256;y+=64){g.fillStyle=hexMul(base,.62);g.fillRect(0,y,128,3);g.fillStyle=hexMul(base,1.3);g.fillRect(0,y+3,128,2)}}
+  if(style==='cherry'){g.globalAlpha=.6;for(let i=0;i<160;i++){g.fillStyle=Math.random()<.5?hexMul(base,1.45):hexMul(base,.6);g.fillRect(Math.random()*128,Math.random()*256,6+Math.random()*14,1.6)}}
+  if(style==='smooth'){g.globalAlpha=.35;for(let i=0;i<120;i++){g.fillStyle=hexMul(base,.7);g.fillRect(Math.random()*128,Math.random()*256,4+Math.random()*6,1.5)}}
+  g.globalAlpha=1;return tx(c,true)}
+
+function grassTexture(){const c=cv(512,512),g=c.getContext('2d');g.fillStyle='#6d8c43';g.fillRect(0,0,512,512);
+  for(let i=0;i<9000;i++){g.strokeStyle=['#5f7f38','#7c9a4c','#6a8a40','#86a356','#56742f'][(Math.random()*5)|0];g.lineWidth=1.2;
+    const x=Math.random()*512,y=Math.random()*512;g.beginPath();g.moveTo(x,y);g.lineTo(x+(Math.random()-.5)*3,y-3-Math.random()*5);g.stroke()}
+  return tx(c,true)}
+function snowTexture(){const c=cv(256,256),g=c.getContext('2d');g.fillStyle='#eef2f6';g.fillRect(0,0,256,256);
+  for(let i=0;i<2500;i++){g.fillStyle=Math.random()<.5?'#dfe6ee':'#ffffff';g.fillRect(Math.random()*256,Math.random()*256,2,2)}return tx(c,true)}
+function noiseTexture(base,var1,n,sz){const c=cv(256,256),g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,256,256);
+  for(let i=0;i<n;i++){g.fillStyle=hexMul(base,1-var1+Math.random()*var1*2);g.fillRect(Math.random()*256,Math.random()*256,sz,sz)}return tx(c,true)}
+function paverTexture(){const c=cv(256,256),g=c.getContext('2d');g.fillStyle='#b9b5ac';g.fillRect(0,0,256,256);
+  for(let y=0;y<256;y+=32)for(let x=0;x<256;x+=64){const o=(y/32)%2?32:0;g.fillStyle=hexMul('#c4bfb4',.9+Math.random()*.18);g.fillRect(x+o+1,y+1,62,30);g.fillRect(x+o-63,y+1,62,30)}
+  return tx(c,true)}
+
+/* ---------------- shader patch: wind sway + leaf flutter + snow on upper bark ---------------- */
+function patch(m,o){
+  m.onBeforeCompile=sh=>{
+    sh.uniforms.uTime=U.time;sh.uniforms.uWind=U.wind;sh.uniforms.uSnow=U.snow;
+    let vs='uniform float uTime;\nuniform float uWind;\n'+(o.clump?'attribute vec3 cen;\n':'')+(o.bent?'attribute vec3 iNrm;\n':'')+(o.snow?'varying float vUpN;\n':'')+sh.vertexShader;
+    vs=vs.replace('#include <project_vertex>',`
+      vec4 mvPosition = vec4( transformed, 1.0 );
+      #ifdef USE_INSTANCING
+        mvPosition = instanceMatrix * mvPosition;
+      #endif
+      float ph = dot(modelMatrix[3].xz, vec2(0.37,0.23));
+      float hh = max(mvPosition.y,0.0)*0.12;
+      float bend = hh*hh*uWind;
+      mvPosition.x += bend*(sin(uTime*1.3+ph)*0.7 + sin(uTime*2.9+ph*1.7)*0.25);
+      mvPosition.z += bend*0.5*cos(uTime*1.05+ph*1.3);
+      ${o.flutter?`#ifdef USE_INSTANCING
+        vec3 ip = instanceMatrix[3].xyz;
+        mvPosition.xyz += vec3(sin(uTime*5.1+ip.x*3.1+ip.y*1.7), 0.6*sin(uTime*4.3+ip.z*2.7+ip.y*2.3), cos(uTime*4.7+ip.y*2.9+ip.x*1.3))*uWind*0.3;
+      #endif`:''}
+      ${o.clump?'mvPosition.xyz += vec3(sin(uTime*2.1+cen.x*1.7+cen.y*0.9), 0.5*sin(uTime*1.8+cen.z*1.9+cen.y*1.3), cos(uTime*2.3+cen.y*1.1+cen.x*1.4))*uWind*0.22;':''}
+      ${o.snow==='bent'?'vUpN = normalize(mat3(modelMatrix)*iNrm).y;':''}
+      ${o.snow==='card'?'#ifdef USE_INSTANCING\n vUpN = abs(normalize(mat3(modelMatrix)*mat3(instanceMatrix)*objectNormal).y);\n #else\n vUpN = 0.0;\n #endif':(o.snow&&o.snow!=='bent')?'vUpN = normalize(mat3(modelMatrix)*objectNormal).y;':''}
+      mvPosition = modelViewMatrix * mvPosition;
+      gl_Position = projectionMatrix * mvPosition;`);
+    if(o.bent&&!o.depth){vs=vs.replace('#include <defaultnormal_vertex>','#include <defaultnormal_vertex>\n transformedNormal = normalize(normalMatrix * iNrm);')
+      .replace('#include <lights_lambert_vertex>','#include <lights_lambert_vertex>\n#ifdef DOUBLE_SIDED\n vLightBack = vLightFront; vIndirectBack = vIndirectFront;\n#endif')}
+    sh.vertexShader=vs;
+    if(o.snow){sh.fragmentShader='uniform float uSnow;\nvarying float vUpN;\n'+sh.fragmentShader.replace('#include <map_fragment>',
+      '#include <map_fragment>\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93,0.95,0.98), '+(o.snow==='bent'?'smoothstep(0.2,0.55,vUpN)*uSnow':o.snow==='card'?'smoothstep(0.4,0.85,vUpN)*uSnow*0.9':'smoothstep(0.25,0.7,vUpN)*uSnow')+');')}
+  };
+  m.customProgramCacheKey=()=>'tp'+(o.flutter?1:0)+(o.snow||0)+(o.depth?1:0)+(o.clump?1:0)+(o.bent?1:0);
+  return m}
+function cardMat(tex,snow){return patch(new THREE.MeshLambertMaterial({map:tex,alphaTest:.5,side:THREE.DoubleSide}),{flutter:true,snow:snow?'card':false})}
+function cardDepth(tex){return patch(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.5}),{flutter:true,depth:true})}
+
+/* card geometries */
+function quadGeo(w,h,anchor){const g=new THREE.BufferGeometry();const y0=anchor==='bottom'?0:anchor==='top'?-h:-h/2;
+  const pos=[],uv=[],nor=[],idx=[];const quads=anchor==='center'?[0]:[0,Math.PI/2];
+  quads.forEach((a,qi)=>{const cx=Math.cos(a)*w/2,cz=Math.sin(a)*w/2;const b=qi*4;
+    pos.push(-cx,y0,-cz, cx,y0,cz, cx,y0+h,cz, -cx,y0+h,-cz);uv.push(0,0,1,0,1,1,0,1);
+    const n=anchor==='center'?[0,0,1]:[-Math.sin(a),0,Math.cos(a)];for(let k=0;k<4;k++)nor.push(...n);
+    idx.push(b,b+1,b+2,b,b+2,b+3)});
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  g.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3));g.setIndex(idx);return g}
+const PLANE=quadGeo(1,1,'center');
+const GEO={plane:PLANE,crossUp:quadGeo(1,1,'bottom'),crossHang:quadGeo(1,1,'top')};
+const SNOWGEO=new THREE.SphereGeometry(1,9,6);
+
+/* ---------------- species ---------------- */
+const SPECIES=[
+ {id:'palm',builder:'crown',name:'棕櫚',desc:'熱帶海邊、公園常見的棕櫚，細長微彎的樹幹頂端長出一圈羽狀大葉，下面掛著椰子。',arch:'dec',bark:['#8f8270','ring'],
+  crown:{H:7.2,lean:7,curve:.6,r0:.24,r1:.17,len:3.6,w:1.0,maxF:16,tilt0:58,tilt1:-8,droop:26,roll0:.15,roll1:.3,tex:'palm'},
+  P:{trunkH:1.4,R0:.1,cardSize:.9,trop:[0,.08,.06]},
+  flowers:[{t:'coco',geo:'crossHang',w:.9,h:.9,sel:()=>true,per:1}],
+  seasons:{spring:{d:1,a:'#7FA84A',b:'#5C8A3A',fl:{coco:1}},summer:{d:1,a:'#6E9C42',b:'#4E7E34',fl:{coco:1}},
+    autumn:{d:1,a:'#729840',b:'#557A35',fl:{coco:1},mix:[['#B5A04E',.08]]},winter:{d:1,a:'#6E9244',b:'#527338',fl:{coco:1},mix:[['#B5A04E',.14]]}},
+  bloom:{spring:'常綠、掛著椰子',summer:'翠綠羽葉',autumn:'少量黃葉',winter:'常綠、下層葉轉黃'}},
+ {id:'fern',builder:'crown',name:'筆筒樹',desc:'台灣山區潮濕溪谷的大型樹蕨，樹幹布滿橢圓形葉痕，像筆筒的花紋；頂端撐開一圈羽狀大葉，像一把綠傘。',arch:'dec',bark:['#4a3b30','scar'],
+  crown:{H:4.8,lean:5,curve:.25,r0:.21,r1:.19,len:3.4,w:1.45,taper:.62,maxF:14,tilt0:42,tilt1:2,droop:22,roll0:.1,roll1:.3,tex:'fern'},
+  P:{trunkH:1.2,R0:.08,cardSize:.9,trop:[0,.08,.06]},
+  flowers:[{t:'fiddle',geo:'crossUp',w:.7,h:.8,sel:()=>true,per:1}],
+  seasons:{spring:{d:1,a:'#A3CC5E',b:'#6FA346',fl:{fiddle:1}},summer:{d:1,a:'#72A445',b:'#4F8336',fl:{fiddle:.5}},
+    autumn:{d:1,a:'#6A9742',b:'#4C7C35'},winter:{d:1,a:'#668E44',b:'#4A7337',mix:[['#9C8A4A',.12]]}},
+  bloom:{spring:'頂端冒出捲曲的新芽',summer:'翠綠大傘',autumn:'常綠',winter:'常綠、少量枯黃'}},
+ {id:'araucaria',builder:'whorl',name:'南洋杉',desc:'端正的塔形針葉樹，枝條一層層水平輪生，層與層之間留著空隙。',arch:'exc',bark:['#7a5e4a','rough'],
+  whorl:{H:12,h0:1.6,r0:.3,Rb:3.0,wMul:.62,tilt0:-4,tilt1:16},
+  P:{trunkH:1.4,R0:.1,cardSize:.8,trop:[0,.08,.06]},
+  flowers:[],
+  seasons:{spring:{d:1,a:'#3F6E46',b:'#2E5738',mix:[['#86AE62',.15]]},summer:{d:1,a:'#386545',b:'#2A4F36'},
+    autumn:{d:1,a:'#36603F',b:'#294B33'},winter:{d:1,a:'#345A3E',b:'#284632'}},
+  bloom:{spring:'枝梢冒出淺綠新芽',summer:'深綠層塔',autumn:'常綠',winter:'常綠、枝層積雪'}},
+ {id:'kapok',lite:{cell:1.6,per:1.4,size:2.8,jit:.5,upF:.65,flS:1},name:'吉貝木棉',desc:'熱帶雨林的巨樹，樹幹基部有巨大的板根，枝條水平展開成平頂大傘冠；乾季落葉、掛滿棉莢。',arch:'dec',bark:['#9a978c','smooth'],
+  buttress:{n:5,h:1.7,ext:1.5},
+  P:{trunkH:6.6,R0:.55,limbs:5,limbAngle:76,limbLen:4.0,leader:1,maxDepth:3,children:[0,3,3],childAngle:[0,35,40],lenRatio:[0,.7,.6],
+     trop:[0,0,.02,0],flat:[1,.4,.5,.6],wobble:.1,env:{rx:6,ry:1.8,cy:8.2},cards:7,clusterR:.6,cardSize:1,inner:.5,upF:.6},
+  flowers:[{t:'kpod',geo:'crossHang',w:.5,h:.8,sel:()=>true,per:.8}],
+  seasons:{spring:{d:.7,a:'#9CC45A',b:'#79AA45'},summer:{d:1,a:'#4F8233',b:'#3C6B29'},
+    autumn:{d:.9,a:'#5A8536',b:'#476F2C',mix:[['#A9A048',.1]]},winter:{d:.22,a:'#B4A456',b:'#8F8A44',fl:{kpod:1}}},
+  bloom:{spring:'抽出新葉',summer:'平頂大傘冠',autumn:'綠葉茂密',winter:'落葉、掛滿裂開的棉莢'}},
+ {id:'dipt',lite:{cell:1.5,per:1.5,size:2.7,jit:.5,upF:.35,flS:1},name:'龍腦香',desc:'東南亞熱帶雨林最高大的樹，筆直灰白的樹幹衝出林冠，樹冠像一朵綠色花椰菜，新葉帶紅。',arch:'dec',bark:['#b8b2a2','smooth'],
+  buttress:{n:4,h:1.3,ext:1.1},
+  P:{trunkH:7.8,R0:.45,limbs:4,limbAngle:36,limbLen:2.8,leader:1,maxDepth:3,children:[0,3,3],childAngle:[0,40,44],lenRatio:[0,.7,.62],
+     trop:[0,.05,.03,.01],wobble:.14,env:{rx:3.6,ry:2.6,cy:10.2},cards:8,clusterR:.6,cardSize:1,inner:.6,upF:.3},
+  flowers:[],
+  seasons:{spring:{d:1,a:'#7DA548',b:'#4E7E34',mix:[['#B4643C',.16],['#C9A24A',.08]]},summer:{d:1,a:'#4D7C33',b:'#39652A'},
+    autumn:{d:1,a:'#517A35',b:'#3D642B',mix:[['#B4643C',.05]]},winter:{d:.95,a:'#4C7536',b:'#3B602E'}},
+  bloom:{spring:'新葉帶紅',summer:'濃綠花椰菜樹冠',autumn:'常綠',winter:'常綠'}},
+ {id:'sequoia',radial:{noBr:1,rb:.9,rb0:1.5,tilt0:-8,tilt1:30,tiltPow:1.1,lenMul:.95,wMul:1.35,roll0:.2,roll1:.4},name:'巨杉',jura:1,desc:'地球上最巨大的樹，紅褐色纖維狀的樹幹又粗又直，下半段光禿，樹冠是一團團濃密枝葉組成的圓錐。',arch:'exc',bark:['#9a4e30','fiber'],
+  P:{H:18,R0:1.0,h0:7.5,laterals:30,Lmax:2.8,latAngle:78,maxDepth:2,children:[0,2],childAngle:[0,40],lenRatio:[0,.45],trop:[0,-.02,.03],wobble:.04,cards:6,clusterR:.5,cardSize:.85,inner:1,upF:.35},
+  flowers:[],
+  seasons:{spring:{d:1,a:'#5E8A44',b:'#3F6A36',mix:[['#8DB060',.12]]},summer:{d:1,a:'#527D3E',b:'#375E31'},
+    autumn:{d:1,a:'#4F773C',b:'#365A30',mix:[['#8C7A3E',.06]]},winter:{d:1,a:'#4B6F3B',b:'#33542F'}},
+  bloom:{spring:'枝梢淺綠',summer:'濃綠尖塔',autumn:'常綠',winter:'常綠、枝層積雪'}},
+ {id:'monkey',builder:'whorl',name:'智利南洋杉',jura:1,desc:'恐龍時代就存在的古老針葉樹，高大的光禿樹幹頂端，粗如繩索的枝條一層層伸出、末端往上翹，撐成一把圓頂大傘。',arch:'exc',bark:['#6f6253','rough'],
+  whorl:{H:15,h0:9.4,r0:.55,Rb:4.2,wMul:.42,tilt0:-12,tilt1:26,shrink:.42,topLen:1.4,per:6,per0:5},
+  P:{trunkH:1.4,R0:.1,cardSize:.8,trop:[0,.08,.06]},
+  flowers:[],
+  seasons:{spring:{d:1,a:'#4E7A3E',b:'#355A30',mix:[['#86AE62',.12]]},summer:{d:1,a:'#477236',b:'#30532C'},
+    autumn:{d:1,a:'#456E35',b:'#2F512B'},winter:{d:1,a:'#436A35',b:'#2E4E2B'}},
+  bloom:{spring:'枝梢冒出淺綠新葉',summer:'深綠圓頂大傘',autumn:'常綠',winter:'常綠、枝上積雪'}},
+ {id:'ginkgo',lite:{cell:1.6,per:1.4,size:2.8,jit:.5,upF:.3,flS:1},name:'巨型銀杏',jura:1,desc:'活化石，恐龍時代就遍布各地。千年老樹樹幹粗壯，扇形葉子夏天翠綠，秋天整棵轉成耀眼的金黃，冬天落光。',arch:'dec',bark:['#7d7366','rough'],
+  P:{trunkH:4.2,R0:.7,limbs:5,limbAngle:34,limbLen:4.4,leader:1,maxDepth:3,children:[0,3,3],childAngle:[0,36,42],lenRatio:[0,.72,.62],
+     trop:[0,.05,.03,.01],wobble:.12,env:{rx:5,ry:5.4,cy:9.6},cards:7,clusterR:.6,cardSize:1,inner:.6,upF:.3},
+  flowers:[],
+  seasons:{spring:{d:.85,a:'#A9CC63',b:'#86B44E'},summer:{d:1,a:'#5E923E',b:'#477A33'},
+    autumn:{d:1,a:'#F2C532',b:'#E0A62A',mix:[['#C9C94A',.12]]},winter:{d:.04,a:'#D9B23E',b:'#C49A30'}},
+  bloom:{spring:'嫩綠扇形新葉',summer:'翠綠扇葉',autumn:'整棵金黃',winter:'落葉、只剩枝條'}},
+ {id:'lepido',builder:'lepido',name:'鱗木',jura:1,desc:'比恐龍更古老的巨型石松，筆直的樹幹布滿菱形鱗紋，頂端一分為二、再分為二，枝端長出一叢叢細長的草狀葉。',arch:'dec',bark:['#5f6a4a','diamond'],
+  P:{trunkH:1.4,R0:.1,cardSize:.8,trop:[0,.08,.06]},
+  flowers:[],
+  seasons:{spring:{d:1,a:'#8DB653',b:'#5E8C3C'},summer:{d:1,a:'#6F9E44',b:'#4B7A34'},
+    autumn:{d:1,a:'#6A9542',b:'#4A7433',mix:[['#A9A04E',.08]]},winter:{d:1,a:'#668D43',b:'#486F35'}},
+  bloom:{spring:'葉叢新綠',summer:'翠綠草狀葉叢',autumn:'常綠',winter:'常綠'}}
+];
+const VARIANTS=['標準形','高挑形','開展形','斜生形'];
+const SEASON_NAME={spring:'春',summer:'夏',autumn:'秋',winter:'冬'};
+
+function variantParams(sp,v){const P=JSON.parse(JSON.stringify(sp.P));
+  if(v===1){if(P.env){P.trunkH*=1.18;P.env.ry*=1.2;P.env.cy*=1.2;P.env.rx*=.8;P.limbLen*=1.05;P.limbAngle*=.85}
+    if(P.H){P.H*=1.18;P.Lmax*=.85;if(P.tierGap)P.tierGap*=1.08}}
+  if(v===2){if(P.env){P.trunkH*=.88;P.env.rx*=1.25;P.env.ry*=.85;P.env.cy*=.9;P.limbAngle+=8;P.limbLen*=1.1}
+    if(P.H){P.H*=.86;P.Lmax*=1.22;if(P.perTier)P.perTier=6}}
+  if(v===3){P.lean=P.H?6:10;P.asym=1}
+  return P}
+
+/* ---------------- bark tube builder ---------------- */
+class Bark{constructor(){this.p=[];this.n=[];this.uv=[];this.i=[]}
+  tube(pts,rads,depth,radO){if(radO===undefined)(this.segs||(this.segs=[])).push({pts:pts.map(q=>q.clone()),rads:rads.slice(),depth:depth||0});const nP=pts.length;const r0=rads[0];if(r0<0.008)return;
+    const radial=radO||(r0>.15?8:r0>.06?6:r0>.025?5:3);const base=this.p.length/3;let prevN=null,acc=0;
+    for(let k=0;k<nP;k++){const a=pts[Math.max(0,k-1)],b=pts[Math.min(nP-1,k+1)];const t=b.clone().sub(a).normalize();
+      let n;if(!prevN)n=perp(t);else{n=prevN.clone().addScaledVector(t,-prevN.dot(t));if(n.lengthSq()<1e-6)n=perp(t);n.normalize()}
+      const bt=new V3().crossVectors(t,n);if(k>0)acc+=pts[k].distanceTo(pts[k-1]);
+      for(let j=0;j<=radial;j++){const an=j/radial*Math.PI*2;const dv=n.clone().multiplyScalar(Math.cos(an)).addScaledVector(bt,Math.sin(an));
+        const p=pts[k].clone().addScaledVector(dv,rads[k]);this.p.push(p.x,p.y,p.z);this.n.push(dv.x,dv.y,dv.z);
+        this.uv.push(j/radial*Math.max(1,Math.round(rads[0]*12)),acc*0.9)}
+      prevN=n}
+    for(let k=0;k<nP-1;k++)for(let j=0;j<radial;j++){const a=base+k*(radial+1)+j,b=a+radial+1;this.i.push(a,b,a+1,b,b+1,a+1)}}
+  geo(){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(this.p,3));
+    g.setAttribute('normal',new THREE.Float32BufferAttribute(this.n,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(this.uv,2));
+    g.setIndex(this.i);return g}}
+
+function along(pts,f){const L=pts.length-1;const x=f*L;const i=Math.min(L-1,Math.floor(x));const t=x-i;
+  return {p:pts[i].clone().lerp(pts[i+1],t),i,d:pts[i+1].clone().sub(pts[i]).normalize()}}
+
+function grow(ctx,start,dir,len,rad,depth){
+  const {P,R,B}=ctx;const nS=depth<=1?5:3;const pts=[start.clone()],rads=[rad];let d=dir.clone(),p=start.clone();const step=len/nS;
+  for(let i=1;i<=nS;i++){d.addScaledVector(rand3(R),P.wobble);d.y+=(P.trop[depth]||0);
+    if(P.flat&&P.flat[depth]!==undefined)d.y*=P.flat[depth];
+    const e=ctx.env;if(e){const q=p.clone().sub(e.c);const E=(q.x*q.x+q.z*q.z)/(e.rx*e.rx)+(q.y*q.y)/(e.ry*e.ry);
+      if(E>1&&depth>=1){q.x/=e.rx*e.rx;q.y/=e.ry*e.ry;q.z/=e.rx*e.rx;d.addScaledVector(q.normalize(),-.3*Math.min(2,E-.7))}}
+    d.normalize();p=p.clone().addScaledVector(d,step);pts.push(p);rads.push(rad*(1-.45*i/nS))}
+  ctx.B.tube(pts,rads,depth);
+  if(depth>=P.maxDepth){ctx.addCluster(pts[nS],d);ctx.addCluster(pts[Math.ceil(nS/2)],d);return}
+  if(depth===P.maxDepth-1&&P.inner)for(let i=Math.ceil(nS/2);i<=nS;i++)if(R()<P.inner)ctx.addCluster(pts[i],d);
+  let nC=P.children[depth]+(R()<.3?1:0)-(R()<.15?1:0);nC=Math.max(1,nC);
+  for(let c=0;c<nC;c++){const f=c===0?1:.35+.6*R();const a=along(pts,f);
+    const ang=c===0?14*DEG:P.childAngle[depth]*DEG*(.75+.5*R());let az=R()*Math.PI*2;
+    const cd=rotateAway(a.d,ang,az);const cl=len*P.lenRatio[depth]*(.8+.4*R())*(c===0?1:(.75+.3*f));
+    const cr=(rads[a.i]*(1-(f*nS-a.i))+rads[Math.min(nS,a.i+1)]*(f*nS-a.i))*.72;
+    grow(ctx,a.p,cd,cl,cr,depth+1)}}
+
+function trunk(ctx,H,R0,lean,leanAz,nT,tipR){const pts=[],rads=[];const up=lean?rotateAway(UP,lean*DEG,leanAz):UP.clone();
+  let p=new V3(0,-.12,0),d=UP.clone();pts.push(p.clone());rads.push(R0*1.5);
+  for(let i=1;i<=nT;i++){d.addScaledVector(rand3(ctx.R),.04).lerp(up,.35).normalize();p=p.clone().addScaledVector(d,(H+.12)/nT);pts.push(p);
+    rads.push(tipR!==undefined?R0+(tipR-R0)*Math.pow(i/nT,1.1):R0*(i===1?1.08:1)*(1-.25*i/nT))}
+  ctx.B.tube(pts,rads,0);return {pts,rads,d}}
+
+function buildTreeData(si,v){
+  const sp=SPECIES[si],P=variantParams(sp,v),R=mulberry(1000+si*97+v*31),B=new Bark();const clusters=[];
+  const ctx={P,R,B,env:null,addCluster:(p,d)=>clusters.push({p:p.clone(),d:d.clone()})};
+  const leanAz=R()*Math.PI*2;
+  if(sp.arch==='dec'){const t=trunk(ctx,P.trunkH,P.R0,P.lean||0,leanAz,6);const top=t.pts[t.pts.length-1];
+    const shift=P.asym?new V3(Math.cos(leanAz),0,Math.sin(leanAz)).multiplyScalar(P.env.rx*.25):new V3();
+    ctx.env={c:new V3(top.x,P.env.cy,top.z).add(shift),rx:P.env.rx,ry:P.env.ry};
+    for(let k=0;k<P.limbs;k++){let az=k/P.limbs*Math.PI*2+R()*.7;
+      const lat=Math.min(t.pts.length-1,Math.floor(t.pts.length-1-R()*1.5));
+      const dir=rotateAway(t.d,P.limbAngle*DEG*(.8+.4*R()),az);
+      grow(ctx,t.pts[lat],dir,P.limbLen*(.85+.3*R()),P.R0*.62,1)}
+    if(P.leader)grow(ctx,top,rotateAway(t.d,8*DEG,R()*6.28),P.limbLen*.95,P.R0*.62,1)}
+  else if(sp.arch==='exc'){const t=trunk(ctx,P.H,P.R0,P.lean||0,leanAz,10,.03);
+    for(let i=0;i<P.laterals;i++){const f=i/(P.laterals-1);const h=P.h0+f*(P.H-.7-P.h0);
+      if(P.asym&&R()<.15)continue;
+      const a=along(t.pts,(h+.12)/(P.H+.12));const L=(P.Lmax*Math.pow(1-f,.85)+.45)*(.8+.4*R());
+      const dir=rotateAway(a.d,P.latAngle*DEG*(.9+.2*R()),i*2.39996+R()*.3);
+      grow(ctx,a.p,dir,L,P.R0*.24*(1-f*.7),1)}
+    for(let k=0;k<4;k++){const a=along(t.pts,.9+k*.03);ctx.addCluster(a.p,a.d)}}
+  else{const t=trunk(ctx,P.H,P.R0,P.lean||0,leanAz,10,.035);let tier=0;
+    for(let h=P.firstTier;h<P.H-.7;h+=P.tierGap*(.9+.2*R()),tier++){const f=(h-P.firstTier)/(P.H-P.firstTier);const a=along(t.pts,(h+.12)/(P.H+.12));
+      const az0=R()*6.28;const L=P.Lmax*(1-.72*f);
+      for(let k=0;k<P.perTier;k++){const dir=rotateAway(UP,(80+R()*8)*DEG,az0+k/P.perTier*6.28+R()*.4);
+        grow(ctx,a.p,dir,L*(.85+.3*R()),P.R0*.24*(1-.5*f),1)}}
+    for(let k=0;k<3;k++){const a=along(t.pts,.93+k*.025);ctx.addCluster(a.p,a.d)}}
+
+  // crown frame for shading
+  let mn=new V3(1e9,1e9,1e9),mx=new V3(-1e9,-1e9,-1e9);clusters.forEach(c=>{mn.min(c.p);mx.max(c.p)});
+  const cc=mn.clone().add(mx).multiplyScalar(.5);const rx=Math.max(.5,(mx.x-mn.x)/2,(mx.z-mn.z)/2),ry=Math.max(.5,(mx.y-mn.y)/2);
+  clusters.forEach(c=>{const q=c.p.clone().sub(cc);c.dn=Math.min(1.2,Math.sqrt((q.x*q.x+q.z*q.z)/(rx*rx)+q.y*q.y/(ry*ry)));
+    c.hn=(c.p.y-mn.y)/(mx.y-mn.y+1e-3);
+    c.n=sp.arch==='tier'?UP.clone():q.normalize().lerp(UP,.25).normalize()});
+
+  const dummy=new THREE.Object3D();
+  function pack(list){const n=list.length;const mats=new Float32Array(n*16),shade=new Float32Array(n),rnd=new Float32Array(n);
+    // shuffle so partial counts thin out randomly
+    for(let i=n-1;i>0;i--){const j=Math.floor(R()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
+    list.forEach((o,i)=>{o.m.toArray(mats,i*16);shade[i]=o.s;rnd[i]=R()});return {mats,shade,rnd,n}}
+  function mtx(pos,normal,rotZ,sx,sy){dummy.position.copy(pos);dummy.up.set(0,1,0);dummy.lookAt(pos.clone().add(normal));
+    dummy.rotateZ(rotZ);dummy.scale.set(sx,sy,1);dummy.updateMatrix();return dummy.matrix.clone()}
+  function mtxV(pos,yaw,tilt,tiltAz,sx,sy){dummy.position.copy(pos);dummy.rotation.set(0,0,0);dummy.quaternion.identity();
+    const q=new THREE.Quaternion().setFromAxisAngle(new V3(Math.cos(tiltAz),0,Math.sin(tiltAz)),tilt);
+    dummy.quaternion.multiply(q).multiply(new THREE.Quaternion().setFromAxisAngle(UP,yaw));
+    dummy.scale.set(sx,sy,sx);dummy.updateMatrix();return dummy.matrix.clone()}
+
+  const leaves=[];
+  clusters.forEach(c=>{for(let k=0;k<P.cards;k++){const off=inSphere(R).multiplyScalar(P.clusterR);off.y*=P.squash||1;const pos=c.p.clone().add(off);
+    const nrm=c.n.clone().multiplyScalar(1-P.upF).addScaledVector(UP,P.upF).addScaledVector(rand3(R),.75).normalize();
+    const s=P.cardSize*(.75+.5*R());const outBias=pos.clone().sub(c.p).dot(c.n)/P.clusterR;
+    const shade=Math.max(.52,Math.min(1.1,.58+.3*c.dn+.16*c.hn+.08*outBias));
+    leaves.push({m:mtx(pos,nrm,R()*6.28,s,s),s:shade})}});
+
+  const flowers={};
+  sp.flowers.forEach(F=>{const list=[];clusters.forEach(c=>{if(!F.sel(c))return;let n=Math.floor(F.per)+(R()<F.per%1?1:0);
+    for(let k=0;k<n;k++){const pos=c.p.clone().addScaledVector(inSphere(R),P.clusterR*.85);const sc=.8+.4*R();
+      const shade=Math.max(.72,Math.min(1.1,.74+.24*c.dn+.12*c.hn));let m;
+      if(F.geo==='plane'){pos.addScaledVector(c.n,.18);const nrm=(F.face==='up'?c.n.clone().lerp(UP,.6):c.n.clone()).addScaledVector(rand3(R),.5).normalize();
+        m=mtx(pos,nrm,R()*6.28,F.w*sc,F.h*sc)}
+      else if(F.geo==='crossUp'){pos.addScaledVector(c.n,.1);m=mtxV(pos,R()*6.28,.35*R()*(1-c.n.y),Math.atan2(c.n.z,c.n.x)+Math.PI/2,F.w*sc,F.h*sc)}
+      else{m=mtxV(pos,R()*6.28,.12*R(),R()*6.28,F.w*sc,F.h*sc)}
+      list.push({m,s:shade})}});flowers[F.t]=pack(list)});
+
+  const snows=[];clusters.forEach(c=>{if(c.n.y<-.15)return;const pos=c.p.clone();pos.y+=P.clusterR*.55;
+    const s=P.clusterR*(.8+.5*R());dummy.position.copy(pos);dummy.rotation.set(0,R()*6,0);dummy.quaternion.setFromEuler(dummy.rotation);
+    dummy.scale.set(s,s*.2,s*(.8+.3*R()));dummy.updateMatrix();snows.push({m:dummy.matrix.clone(),s:1})});
+
+  const geo=B.geo();
+  return {geo,leaf:pack(leaves),flowers,snow:pack(snows),H:mx.y,clusters,P,segs:B.segs}}
+
+function buildSaplingData(si){const sp=SPECIES[si],R=mulberry(77+si*13),B=new Bark();const P=sp.P;const clusters=[];
+  const ctx={P:{...P,wobble:.15,trop:[0,.08,.06],maxDepth:1,children:[0,0],flat:null},R,B,env:null,addCluster:(p,d)=>clusters.push({p:p.clone(),d:d.clone()})};
+  const t=trunk(ctx,1.75,.045,0,0,5,.014);
+  const nb=sp.arch==='tier'?6:4;
+  for(let k=0;k<nb;k++){const f=sp.arch==='tier'?.55+k*.07:.6+.35*R();const a=along(t.pts,f);
+    const ang=(sp.arch==='dec'?40:72)*DEG;const dir=rotateAway(a.d,ang,k*2.4+R());
+    const pts=[a.p.clone()],rads=[.014];let p=a.p.clone();const d=dir.clone();
+    const L=(sp.arch==='dec'?.55:.45)*(1-(sp.arch==='dec'?0:(f-.55)));
+    for(let i=1;i<=3;i++){d.y+=sp.arch==='tier'?-.05:.08;d.normalize();p=p.clone().addScaledVector(d,L/3);pts.push(p);rads.push(.012-.003*i)}
+    B.tube(pts,rads);clusters.push({p,n:dir.clone().lerp(UP,.3).normalize()})}
+  clusters.push({p:t.pts[t.pts.length-1].clone(),n:UP.clone()});
+  const dummy=new THREE.Object3D();const leaves=[];
+  clusters.forEach(c=>{for(let k=0;k<6;k++){const pos=c.p.clone().addScaledVector(inSphere(R),.18);dummy.position.copy(pos);
+    dummy.lookAt(pos.clone().add(c.n.clone().lerp(UP,.4).addScaledVector(rand3(R),.7).normalize()));dummy.rotateZ(R()*6.28);
+    const s=P.cardSize*.42*(.8+.4*R());dummy.scale.set(s,s,1);dummy.updateMatrix();leaves.push({m:dummy.matrix.clone(),s:.85+.2*R()})}});
+  const n=leaves.length,mats=new Float32Array(n*16),shade=new Float32Array(n),rnd=new Float32Array(n);
+  leaves.forEach((o,i)=>{o.m.toArray(mats,i*16);shade[i]=o.s;rnd[i]=R()});
+  return {geo:B.geo(),leaf:{mats,shade,rnd,n},clusters}}
+
+/* ---------------- materials (shared per species) ---------------- */
+const MAT={};
+function speciesMats(si){if(MAT[si])return MAT[si];const sp=SPECIES[si];
+  const bt=barkTexture(sp.bark[0],sp.bark[1]);const lt=getLeafTex(sp.id);
+  const m={bark:patch(new THREE.MeshLambertMaterial({map:bt}),{snow:true}),leaf:cardMat(lt,true),leafD:cardDepth(lt),fl:{},flD:{}};
+  sp.flowers.forEach(F=>{const t=getFlowerTex(F.t);m.fl[F.t]=cardMat(t);m.flD[F.t]=cardDepth(t)});
+  return MAT[si]=m}
+const SNOWMAT=patch(new THREE.MeshLambertMaterial({color:0xf3f6fa}),{});
+const DATA={},SAP={};
+function treeData(si,v){const k=si+'_'+v;return DATA[k]||(DATA[k]=buildTreeData(si,v))}
+function sapData(si){return SAP[si]||(SAP[si]=buildSaplingData(si))}
+
+function inst(geo,mat,depth,d){const m=new THREE.InstancedMesh(geo,mat,d.n);m.instanceMatrix.array.set(d.mats);
+  m.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1,d.n)*3).fill(1),3);
+  m.frustumCulled=false;m.castShadow=true;m.receiveShadow=true;if(depth)m.customDepthMaterial=depth;m.userData.d=d;return m}
+
+/* stakes: Taiwan-style tripod support for young trees */
+const STAKE=(()=>{const g=new THREE.Group();const mat=new THREE.MeshLambertMaterial({color:new THREE.Color('#a47c50')});
+  const pole=new THREE.CylinderGeometry(.035,.04,1.9,6);const bar=new THREE.CylinderGeometry(.025,.025,1,5);
+  const pts=[];for(let i=0;i<3;i++){const a=i/3*6.28+.4;const base=new V3(Math.cos(a)*.55,0,Math.sin(a)*.55),top=new V3(Math.cos(a)*.1,1.6,Math.sin(a)*.1);
+    const mid=base.clone().lerp(top,.5);const m=new THREE.Mesh(pole,mat);m.position.copy(mid);
+    m.quaternion.setFromUnitVectors(UP,top.clone().sub(base).normalize());m.scale.y=base.distanceTo(top)/1.9;m.castShadow=true;g.add(m);pts.push(base.clone().lerp(top,.62))}
+  for(let i=0;i<3;i++){const a=pts[i],b=pts[(i+1)%3];const m=new THREE.Mesh(bar,mat);m.position.copy(a.clone().lerp(b,.5));
+    m.quaternion.setFromUnitVectors(UP,b.clone().sub(a).normalize());m.scale.y=a.distanceTo(b);m.castShadow=true;g.add(m)}
+  const tie=new THREE.Mesh(new THREE.TorusGeometry(.09,.018,5,12),new THREE.MeshLambertMaterial({color:new THREE.Color('#3b3a36')}));
+  tie.rotation.x=Math.PI/2;tie.position.y=1.5;g.add(tie);return g})();
+
+function makeTree(si,v,rot){return S.style==='mid'?makeTreeMid(si,v,rot):S.style==='lite'?makeTreeLite(si,v,rot):S.style==='lite2'?makeTreeLite(si,v,rot,190):S.style==='lite3'?makeTreeLite(si,v,rot,115):S.style==='lite4'?makeTreeLite(si,v,rot,58):makeTreeReal(si,v,rot)}
+function makeTreeReal(si,v,rot){const m=speciesMats(si),d=treeData(si,v),sd=sapData(si);
+  const g=new THREE.Group();g.rotation.y=rot||0;g.userData={si,v,parts:[],flowers:{},snow:null};
+  const full=new THREE.Group();g.add(full);
+  const bark=new THREE.Mesh(d.geo,m.bark);bark.castShadow=bark.receiveShadow=true;full.add(bark);
+  const lf=inst(PLANE,m.leaf,m.leafD,d.leaf);full.add(lf);g.userData.parts.push(lf);
+  SPECIES[si].flowers.forEach(F=>{const fm=inst(GEO[F.geo],m.fl[F.t],m.flD[F.t],d.flowers[F.t]);full.add(fm);g.userData.flowers[F.t]=fm});
+  
+  const sap=new THREE.Group();const sb=new THREE.Mesh(sd.geo,m.bark);sb.castShadow=true;sap.add(sb);
+  const sl=inst(PLANE,m.leaf,m.leafD,sd.leaf);sap.add(sl);g.add(sap);g.userData.parts.push(sl);
+  const stake=STAKE.clone();g.add(stake);
+  Object.assign(g.userData,{full,sap,stake,scale:S.stage===2?1:.5});
+  applyStage(g,true);applySeason(g);return g}
+
+const tmpC=new THREE.Color();
+function applySeason(g){const u0=g.userData;if(u0.style==='mid')return midSeason(g);if(u0.style==='orig'){u0.mesh.geometry=origGeo(u0.si,S.season);return}
+  const sp=SPECIES[g.userData.si],st=sp.seasons[S.season];const ca=C(st.a),cb=C(st.b);
+  g.userData.parts.forEach(m=>{const d=m.userData.d;m.count=Math.round(d.n*st.d);const a=m.instanceColor.array;
+    const mix=(st.mix||[]).map(([c,p])=>[C(c),p]);
+    for(let i=0;i<d.n;i++){const r=d.rnd[i];tmpC.copy(ca).lerp(cb,r);{let q=(r*13.7)%1;for(const [mc,p] of mix){if(q<p){tmpC.copy(mc).lerp(cb,.15);break}q-=p}}tmpC.multiplyScalar(d.shade[i]*(.9+.2*((r*7.13)%1)));a[i*3]=tmpC.r;a[i*3+1]=tmpC.g;a[i*3+2]=tmpC.b}
+    m.instanceColor.needsUpdate=true});
+  for(const t in g.userData.flowers){const m=g.userData.flowers[t],d=m.userData.d;const f=(st.fl&&st.fl[t])||0;m.count=Math.round(d.n*f);m.visible=m.count>0;
+    const tint=C((st.tint&&st.tint[t])||'#ffffff');const a=m.instanceColor.array;
+    for(let i=0;i<d.n;i++){const k=d.shade[i]*(.92+.16*d.rnd[i]);a[i*3]=tint.r*k;a[i*3+1]=tint.g*k;a[i*3+2]=tint.b*k}m.instanceColor.needsUpdate=true}
+}
+
+function applyStage(g,instant){const u=g.userData;if(u.style==='orig')return;u.full.visible=S.stage>0;u.sap.visible=S.stage===0;u.stake.visible=S.stage<2;
+  u.target=S.stage===2?1:S.stage===1?.5:1;if(instant){u.scale=u.target;u.full.scale.setScalar(u.scale)}
+  else if(S.stage===0){u.scale=u.target}}
+
+
+/* ================= 輕量寫實版：保留寫實貼圖，枝幹只到第二層、葉片改成少量大張的「葉叢卡」、法線朝外 ================= */
+const liteTex={};
+/* 落羽松：扁平下垂的羽狀小枝，整片是橫向長條，不是圓形 */
+function frondTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(77);
+  const spray=(dk,ox,oy,sc)=>{
+    const cy=128+oy;g.beginPath();g.moveTo(6+ox,cy);g.quadraticCurveTo(256+ox,cy+4,506+ox,cy+10);g.strokeStyle=dk?'#7d7a70':'#c9c1b0';g.lineWidth=3;g.lineCap='round';g.stroke();
+    for(let x=18;x<492;x+=11){if(R()<.18)continue;const t=x/512;const env=Math.pow(Math.sin(Math.PI*Math.min(1,t*1.05+.05)),.7)*(1-.35*t);const by=cy+10*t*t;
+      for(const sd of [1,-1]){const L=118*env*sc*(.55+.55*R());const ang=sd*(.62+.35*R());
+        const ex=x+ox+Math.cos(ang)*L,ey=by+Math.sin(ang)*L;g.beginPath();g.moveTo(x+ox,by);g.lineTo(ex,ey);g.strokeStyle=dk?'#8a877c':'#d2cab9';g.lineWidth=1.4;g.stroke();
+        for(let k=3;k<L;k+=3.4){const q=k/L;const px=x+ox+Math.cos(ang)*k,py=by+Math.sin(ang)*k;const nl=(3+9*Math.sin(Math.PI*Math.min(1,q*1.1)))*sc;
+          for(const s2 of [1,-1]){const na=ang+s2*1.15;g.beginPath();g.moveTo(px,py);g.lineTo(px+Math.cos(na)*nl,py+Math.sin(na)*nl);
+            g.strokeStyle=dk?['#a3ad9c','#96a08f','#aeb7a6'][(R()*3)|0]:LEAFTONES[(R()*5)|0];g.lineWidth=1.7;g.stroke()}}}}};
+  spray(true,-4,7,1.04);spray(false,0,0,1);
+  return tx(c)}
+function sprayTex(o){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(o.seed||91);
+  const spray=(dk,ox,oy,sc)=>{const cy=128+oy;g.beginPath();g.moveTo(6+ox,cy);g.quadraticCurveTo(256+ox,cy+o.droop*.4,506+ox,cy+o.droop);g.strokeStyle=dk?'#7d7a70':'#c9c1b0';g.lineWidth=3;g.lineCap='round';g.stroke();
+    for(let x=14;x<496;x+=o.step){if(R()<o.gap)continue;const t=x/512;const env=o.env(t);const by=cy+o.droop*t*t;
+      for(const sd of [1,-1]){const L=112*env*sc*(.5+.6*R());const ang=sd*(o.sub+.2*R());const ex=x+ox+Math.cos(ang)*L,ey=by+Math.sin(ang)*L;
+        g.beginPath();g.moveTo(x+ox,by);g.lineTo(ex,ey);g.strokeStyle=dk?'#8a877c':'#d2cab9';g.lineWidth=1.4;g.stroke();
+        for(let k=2;k<L;k+=o.nStep){const q=k/L;const px=x+ox+Math.cos(ang)*k,py=by+Math.sin(ang)*k;const nl=(o.nBase+o.nMax*Math.sin(Math.PI*Math.min(1,q*1.1)))*sc;
+          for(const s2 of [1,-1]){const na=ang+s2*o.nAng;g.beginPath();g.moveTo(px,py);g.lineTo(px+Math.cos(na)*nl,py+Math.sin(na)*nl);
+            g.strokeStyle=dk?['#a3ad9c','#96a08f','#aeb7a6'][(R()*3)|0]:LEAFTONES[(R()*5)|0];g.lineWidth=o.nW;g.stroke()}}}}};
+  spray(true,-4,7,1.05);spray(false,0,0,1);return tx(c)}
+/* 林投：從枝端放射出去的長劍葉，一張卡是 3～4 片微彎的葉 */
+function tuftTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(13);
+  for(const dk of [true,false])for(let k=0;k<6;k++){const a0=(k-2.5)*.15+(R()-.5)*.06,L=440+R()*60,w=dk?26:22;const oy=dk?6:0;
+    g.beginPath();const pts=[];for(let i=0;i<=24;i++){const t=i/24;const x=8+L*t,y=128+oy+Math.tan(a0)*L*t+38*t*t*t;pts.push([x,y,w*(1-t*.9)])}
+    g.moveTo(pts[0][0],pts[0][1]-pts[0][2]/2);for(const p of pts)g.lineTo(p[0],p[1]-p[2]/2);for(let i=pts.length-1;i>=0;i--)g.lineTo(pts[i][0],pts[i][1]+pts[i][2]/2);g.closePath();
+    g.fillStyle=dk?'#a7b19f':LEAFTONES[k%5];g.fill();g.strokeStyle=dk?'#8e9886':'rgba(120,135,112,.7)';g.lineWidth=1;g.stroke();
+    if(!dk){g.beginPath();g.moveTo(pts[0][0],pts[0][1]);for(const p of pts)g.lineTo(p[0],p[1]);g.strokeStyle='rgba(150,165,140,.8)';g.lineWidth=1.2;g.stroke();
+      for(let i=1;i<pts.length-1;i++){const [x,y,ww]=pts[i];g.beginPath();g.moveTo(x,y-ww/2);g.lineTo(x+4,y-ww/2-2);g.moveTo(x,y+ww/2);g.lineTo(x+4,y+ww/2+2);g.strokeStyle='rgba(120,135,112,.7)';g.stroke()}}}
+  return tx(c)}
+/* 竹叢：細枝上一簇簇往下垂的細長竹葉 */
+function bambooTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(29);
+  for(const dk of [true,false]){const oy=dk?8:0;g.beginPath();g.moveTo(6,120+oy);g.quadraticCurveTo(250,112+oy,500,140+oy);g.strokeStyle=dk?'#8a8a76':'#bdbd9e';g.lineWidth=2;g.stroke();
+    for(let x=30;x<490;x+=34+R()*10){const t=x/512;const by=120+oy+(-8*t+28*t*t);const n=3+((R()*3)|0);
+      for(let k=0;k<n;k++){const a=Math.PI/2+.35+(k-(n-1)/2)*.42+(R()-.5)*.2;const L=(70+R()*40)*(1-.3*t);
+        if(dk){g.save();g.translate(x-3,by);g.rotate(a);g.beginPath();g.moveTo(0,0);g.bezierCurveTo(6,-L*.3,4,-L*.8,0,-L);g.bezierCurveTo(-4,-L*.8,-6,-L*.3,0,0);g.fillStyle='#a3ad9c';g.fill();g.restore()}
+        else leaf(g,x,by,a,L,11,'lance')}
+      for(let k=0;k<2;k++)leaf(g,x+8,by,-Math.PI/2+.9+(R()-.5)*.6,50+R()*25,10,'lance')}}
+  return tx(c)}
+/* 棕櫚：羽狀大葉，葉軸兩側一片片細長小葉 */
+function palmFrondTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(31);
+  for(const dk of [true,false]){const oy=dk?7:0;g.beginPath();g.moveTo(0,128+oy);g.quadraticCurveTo(256,130+oy,512,138+oy);g.strokeStyle=dk?'#8f8a78':'#d1c9ae';g.lineWidth=dk?5:4;g.stroke();
+    for(let x=6;x<506;x+=dk?11:9){const t=x/512;const L=122*Math.min(1,t/.06+.25)*(1-.4*Math.pow(t,3))*(.85+.3*R());const y=128+oy+10*t*t;
+      for(const sd of [1,-1]){const a=sd*(.55+.12*R());const dx=Math.cos(a),dy=Math.sin(a);
+        if(dk){g.save();g.translate(x-3,y);g.rotate(Math.atan2(dx,-dy));g.beginPath();g.moveTo(0,0);g.bezierCurveTo(4,-L*.3,3,-L*.8,0,-L);g.bezierCurveTo(-3,-L*.8,-4,-L*.3,0,0);g.fillStyle='#a3ad9c';g.fill();g.restore()}
+        else leaf(g,x,y,Math.atan2(dx,-dy),L,6,'lance')}}}
+  return tx(c)}
+/* 筆筒樹：二回羽狀的蕨葉，羽片上再細分小羽片 */
+function fernFrondTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(47);
+  for(const dk of [true,false]){const oy=dk?6:0;g.beginPath();g.moveTo(0,128+oy);g.lineTo(512,134+oy);g.strokeStyle=dk?'#8a8370':'#c8be9e';g.lineWidth=3;g.stroke();
+    for(let x=-6;x<520;x+=dk?24:21){const t=x/512;const env=.92-.12*t;const by=128+oy+6*t;
+      for(const sd of [1,-1]){const L=114*env*(.9+.2*R());const a=sd*(1.05+.1*R());const ex=x+Math.cos(a)*L,ey=by+Math.sin(a)*L;
+        g.beginPath();g.moveTo(x,by);g.lineTo(ex,ey);g.strokeStyle=dk?'#8f9884':'#cfd6c2';g.lineWidth=1.3;g.stroke();
+        for(let k=4;k<L;k+=5.2){const q=k/L;const px=x+Math.cos(a)*k,py=by+Math.sin(a)*k;const pl=(8.5*(1-q*.8)+2)*(dk?1.05:1);
+          for(const s2 of [1,-1]){const na=a+s2*1.25;g.save();g.translate(px,py);g.rotate(Math.atan2(Math.cos(na),-Math.sin(na)));g.beginPath();g.ellipse(0,-pl/2,2.1,pl/2,0,0,6.28);
+            g.fillStyle=dk?'#a3ad9c':LEAFTONES[(R()*5)|0];g.fill();g.restore()}}}}}
+  return tx(c)}
+/* 南洋杉：一根水平枝，兩側伸出一條條像繩子的鱗葉小枝，越往枝端越短 */
+function araucTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(63);
+  for(const dk of [true,false]){const oy=dk?7:0;g.beginPath();g.moveTo(0,128+oy);g.lineTo(512,122+oy);g.strokeStyle=dk?'#6e655a':'#a8977f';g.lineWidth=4;g.stroke();
+    for(let x=8;x<500;x+=10){const t=x/512;const L=(108*(1-t*.82))*(.85+.3*R());const by=128+oy-6*t;
+      for(const sd of [1,-1]){const a=sd*(1.15+.15*R());let px=x,py=by,ang=a;
+        for(let k=0;k<L;k+=3.2){px+=Math.cos(ang)*3.2;py+=Math.sin(ang)*3.2;ang+=(sd>0?-1:1)*.004*3.2;
+          g.beginPath();g.arc(px,py,dk?3.4:2.9,0,6.28);g.fillStyle=dk?['#98a28f','#8d9785'][k&1]:LEAFTONES[(R()*5)|0];g.fill()}}}}
+  return tx(c)}
+/* 智利南洋杉：繩索狀的粗枝，鱗片密生，枝端往上翹 */
+function monkeyTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(83);
+  for(const dk of [true,false]){const oy=dk?10:0;
+    const rope=(x0,y0,L,ang,curv,r0)=>{let px=x0,py=y0,a=ang;for(let k=0;k<L;k+=5){const q=k/L;px+=Math.cos(a)*5;py+=Math.sin(a)*5;a+=curv*5*(.3+q*1.6);const r=r0*(1-q*.35);
+      g.beginPath();g.arc(px,py,dk?r+2:r,0,6.28);g.fillStyle=dk?['#98a28f','#8d9785'][(k/5)&1]:LEAFTONES[(R()*5)|0];g.fill();
+      if(!dk)for(let j=0;j<3;j++){const aa=R()*6.28;g.beginPath();g.moveTo(px+Math.cos(aa)*r*.4,py+Math.sin(aa)*r*.4);g.lineTo(px+Math.cos(aa)*r*1.05,py+Math.sin(aa)*r*1.05-3);g.strokeStyle='rgba(110,125,100,.7)';g.lineWidth=1.3;g.stroke()}}};
+    rope(0,170+oy,470,-.03,-.0022,30);
+    for(const [x,sd] of [[170,-1],[300,1],[380,-1]])rope(x,165+oy-30*x/512,70,sd*.8-.5,-.008,15)}
+  return tx(c)}
+/* 鱗木：枝端一叢往外散開的細長草狀葉 */
+function lepTuftTex(){const c=cv(512,256),g=c.getContext('2d'),R=mulberry(97);
+  for(const dk of [true,false])for(let k=0;k<40;k++){const a=(k/40-.5)*1.5+(R()-.5)*.1,L=(380+R()*120)*(1-Math.abs(a)*.25);const oy=dk?6:0;
+    g.beginPath();g.moveTo(4,128+oy);g.quadraticCurveTo(4+L*.5,128+oy+Math.tan(a)*L*.5,4+L,128+oy+Math.tan(a)*L*.85+30*R());
+    g.strokeStyle=dk?'#a3ad9c':LEAFTONES[(R()*5)|0];g.lineWidth=dk?4.5:3.4;g.lineCap='round';g.stroke()}
+  return tx(c)}
+const LITE_TEX={sequoia:()=>sprayTex({seed:71,droop:-4,step:8,gap:.08,sub:.8,nStep:2.2,nBase:3,nMax:4.5,nAng:1.1,nW:2.6,env:t=>Math.pow(1-t,.5)*(.55+.45*Math.min(1,t*4))}),
+  monkey:monkeyTex,lepido:lepTuftTex,palm:palmFrondTex,fern:fernFrondTex,araucaria:araucTex,fir:()=>sprayTex({seed:51,droop:-8,step:9,gap:.16,sub:.72,nStep:2.6,nBase:2.5,nMax:6,nAng:1.0,nW:2.1,env:t=>Math.pow(1-t,.75)*(.45+.55*Math.min(1,t*4))}),
+  pandan:tuftTex,bamboo:bambooTex};
+function getLiteTex(id){if(liteTex[id])return liteTex[id];if(LITE_TEX[id])return liteTex[id]=LITE_TEX[id]();getLeafTex(id);const src=leafCanvas[id],R=mulberry(id.length*977+3);
+  const c=cv(512,512),g=c.getContext('2d');
+  // 三層：後面的暗、前面的亮；每一小枝縮小，像一叢很多片小葉子
+  const tint=dk=>{const t=cv(256,256),tg=t.getContext('2d');tg.drawImage(src,0,0);if(dk){tg.globalCompositeOperation='source-atop';tg.fillStyle='rgba(30,40,26,'+dk+')';tg.fillRect(0,0,256,256)}return t};
+  const T3=[tint(.45),tint(.24),tint(0)];
+  [[0,14,170],[1,13,140],[2,11,110]].forEach(([li,n,rad])=>{for(let k=0;k<n;k++){
+    const a=R()*6.283,rr=Math.sqrt(R())*rad;const x=256+Math.cos(a)*rr,y=256+Math.sin(a)*rr;
+    g.save();g.translate(x,y+40);g.rotate((R()-.5)*2.6+(x-256)/256*.9);const sc=.46+.24*R();g.scale(sc,sc);g.drawImage(T3[li],-128,-235);g.restore()}});
+  return liteTex[id]=tx(c)}
+const LITEMAT={};
+function liteMats(si){if(LITEMAT[si])return LITEMAT[si];const sp=SPECIES[si],t=getLiteTex(sp.id);const base=speciesMats(si);
+  return LITEMAT[si]={bark:base.bark,leaf:patch(new THREE.MeshLambertMaterial({map:t,alphaTest:.5,side:THREE.DoubleSide}),{flutter:true,bent:true,snow:'bent'}),
+    leafD:patch(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,map:t,alphaTest:.5}),{flutter:true,depth:true}),
+    fl:base.fl,flD:base.flD}}
+const LITED={};
+function liteTaxo(si,v,budget,key){const sp=SPECIES[si],d=treeData(si,v),P=d.P,R=mulberry(4100+v*29+budget);
+  const micro=budget<150;const trunkS=d.segs.find(sg=>sg.depth===0);const tp=trunkS.pts,trd=trunkS.rads;const nT=tp.length-1;
+  const RC=sp.radial||{};const H=tp[nT].y,h0=P.h0*.8,Rb=P.Lmax*(RC.rb||1.05)+(RC.rb0!==undefined?RC.rb0:.55);
+  const at=h=>{const f=Math.max(0,Math.min(1,(h+.12)/(H+.12)))*nT;const i=Math.min(nT-1,Math.floor(f)),q=f-i;return tp[i].clone().lerp(tp[i+1],q)};
+  const rOf=t=>Math.max(.42,Rb*Math.pow(1-t,.9)*(.82+.18*Math.min(1,t/.15)));
+  const RC0=sp.radial||{};const nano=budget<80;const M=RC0.noBr?0:nano?0:micro?5:budget<250?9:12, radial=nano?3:micro?4:5;
+  // 樹幹（直到頂端）＋少量放射狀主枝（冬天落葉時看得到）
+  const B=new Bark();const ti=[0,Math.round(nT/2),nT];B.tube(ti.map(i=>tp[i]),ti.map(i=>Math.max(.02,trd[i])),0,radial);
+  const barkPre=radial*2*2+M*6;const N=Math.max(8,Math.floor((budget-barkPre)/2));
+  const kW=Math.min(nano?3.2:2.4,Math.max(1,Math.sqrt(130/N)));
+  const dummy=new THREE.Matrix4();const leaves=[];const brIdx=new Set();for(let j=0;j<M;j++)brIdx.add(Math.round((j+.3)/M*(N-2)));
+  for(let i=0;i<N-1;i++){const t=Math.pow((i+.5)/(N-1),micro?.95:1.08)*.95;const h=h0+t*(H-h0-.2);const tpnt=at(h);
+    const a=i*2.39996+R()*.35;const dirH=new V3(Math.cos(a),0,Math.sin(a));const tilt=((RC.tilt0!==undefined?RC.tilt0:-16)+(RC.tilt1!==undefined?RC.tilt1:40)*Math.pow(t,RC.tiltPow||1.5)+(R()-.5)*8)*DEG;
+    const X=dirH.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(UP,Math.sin(tilt)).normalize();
+    const len=rOf(t)*((RC.lenMul||1.12)+(nano?.12:0)+.2*R());const w=Math.min(len*1.1,len*(RC.wMul||.62)*kW*(.9+.2*R()));
+    if(brIdx.has(i)){const e=tpnt.clone().addScaledVector(X,len*.8);B.tube([tpnt,e],[.045*(1-t)+.014,.012],1,3)}
+    const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();const roll=(R()<.5?-1:1)*((RC.roll0!==undefined?RC.roll0:.35)+(RC.roll1!==undefined?RC.roll1:.55)*R());
+    const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+    const ctr=tpnt.clone().addScaledVector(X,len*.47);ctr.y+=(R()-.5)*.15;
+    const m=new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(len),Y.multiplyScalar(w),Z).setPosition(ctr);
+    leaves.push({m,s:Math.max(.6,Math.min(1.1,.64+.3*t+.12*R())),b:dirH.clone().multiplyScalar(.75).addScaledVector(UP,.55).normalize()})}
+  // 樹頂：一張直立的小羽枝，讓樹尖收尖
+  {const X=UP.clone(),Z=new V3(1,0,0),Y=new V3().crossVectors(Z,X);const L=1.1;const top=at(H-.15);
+    leaves.push({m:new THREE.Matrix4().makeBasis(X.multiplyScalar(L),Y.multiplyScalar(.5),Z).setPosition(top.clone().addScaledVector(UP,L*.3)),s:1.05,b:UP.clone()})}
+  const geo=B.geo();const barkTris=geo.index.count/3;const lf=packL(leaves,R);
+  return LITED[key]={geo,leaf:lf,flowers:{},tris:barkTris+lf.n*2,barkTris}}
+
+/* 林投：幾根斜生的枝幹、支柱根，枝端長出放射狀的長劍葉叢 */
+function litePandan(si,v,budget,key){const sp=SPECIES[si],R=mulberry(5200+v*37);const B=new Bark();
+  const nano=budget<80;const nTr=nano?2:(v===2?4:3),lean=v===1?.6:1,sc=v===1?1.15:v===2?.9:1;const tips=[];
+  for(let k=0;k<nTr;k++){const az=k/nTr*6.283+R()*.6+(v===3?.0:0);const dir=rotateAway(UP,(v===3&&k===0?40:(18+20*R())*lean)*DEG,az);
+    const base=new V3(Math.cos(az)*.15,0,Math.sin(az)*.15);const L=(1.5+.6*R())*sc;const top=base.clone().addScaledVector(dir,L);
+    B.tube([base,top],[.12,.08],0,nano?3:4);if(!nano||k===0){const rp=base.clone().addScaledVector(dir,.75);const rg=base.clone().add(new V3(Math.cos(az)*.55,0,Math.sin(az)*.55));B.tube([rp,rg],[.035,.03],1,3)}
+    if(k<(nano?1:2)){for(const sd of [1,-1]){const d2=rotateAway(dir,30*DEG,az+sd*1.3);const e=top.clone().addScaledVector(d2,(.6+.3*R())*sc);B.tube([top,e],[.07,.05],1,3);tips.push({p:e,d:d2})}}
+    else tips.push({p:top,d:dir})}
+  const geo=B.geo();const barkTris=geo.index.count/3;
+  const fruitN=Math.min(tips.length,nano?1:budget<150?2:4);const N=Math.max(tips.length*3,Math.floor((budget-barkTris-fruitN*4)/2));
+  const per=Math.max(3,Math.floor(N/tips.length));const leaves=[];
+  for(const tp of tips){for(let j=0;j<per;j++){const a=j/per*6.283+R()*.5;const dirH=new V3(Math.cos(a),0,Math.sin(a));
+      const tilt=(55-70*(j%2?.7:.25)+(R()-.5)*20)*DEG;const X=dirH.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(UP,Math.sin(tilt)).normalize();
+      const len=(1.35+.35*R())*sc*Math.sqrt(4/per+.4)*(nano?1.12:1);const w=len*.62;
+      const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();const roll=(R()<.5?-1:1)*(.3+.5*R());
+      const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+      const m=new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(len),Y.multiplyScalar(w),Z).setPosition(tp.p.clone().addScaledVector(X,len*.46));
+      leaves.push({m,s:.8+.25*R(),b:dirH.clone().multiplyScalar(.6).addScaledVector(UP,.7).normalize()})}}
+  const fr=[];for(let k=0;k<fruitN;k++){const tp=tips[k];const d=new THREE.Object3D();d.position.copy(tp.p).add(new V3(.15,-.05,.1));d.quaternion.setFromAxisAngle(UP,R()*6.28);d.scale.set(.5*sc,.62*sc,.5*sc);d.updateMatrix();fr.push({m:d.matrix.clone(),s:1,b:UP.clone()})}
+  const lf=packL(leaves,R);const fl=packL(fr,R);
+  return LITED[key]={geo,leaf:lf,flowers:{pfruit:fl},tris:barkTris+lf.n*2+fl.n*4,barkTris}}
+/* 竹叢：一叢竹竿從同一處往外散開，上半段掛竹葉，竹梢彎垂 */
+function liteBamboo(si,v,budget,key){const R=mulberry(6100+v*41);const B=new Bark();
+  const nC=budget<80?5:budget<150?8:budget<250?11:14,Hm=v===1?8.6:v===2?6.4:7.4,spread=v===2?1.5:1;const culms=[];
+  for(let k=0;k<nC;k++){const az=k/nC*6.283+R()*.5;const r0=.12+.3*R();const base=new V3(Math.cos(az)*r0,0,Math.sin(az)*r0);
+    const lean=(6+16*R())*spread+(v===3?12:0);const dir=rotateAway(UP,lean*DEG,v===3?.6+R()*.5:az);const L=Hm*(.75+.3*R());
+    const top=base.clone().addScaledVector(dir,L);B.tube([base,top],[.075,.04],0,3);culms.push({base,dir,L,top,az})}
+  const geo=B.geo();const barkTris=geo.index.count/3;const N=Math.max(nC*2,Math.floor((budget-barkTris)/2));const per=Math.max(2,Math.floor(N/nC));const leaves=[];
+  for(const c of culms){const out=new V3(c.dir.x,0,c.dir.z);if(out.lengthSq()<1e-4)out.set(Math.cos(c.az),0,Math.sin(c.az));out.normalize();
+    for(let j=0;j<per;j++){const isTip=j===0;const t=isTip?1:.5+.45*R();const p=c.base.clone().addScaledVector(c.dir,c.L*t);
+      const a=Math.atan2(out.z,out.x)+(isTip?0:(R()-.5)*2.4);const dirH=new V3(Math.cos(a),0,Math.sin(a));
+      const tilt=(isTip?-35:-15-25*R())*DEG;const X=dirH.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(UP,Math.sin(tilt)).normalize();
+      const len=(isTip?2.4:1.9+.5*R())*Math.sqrt(3/per+.25)*(budget<80?1.2:1);const w=len*.55;
+      const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();const roll=(R()<.5?-1:1)*(.4+.6*R());
+      const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+      const m=new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(len),Y.multiplyScalar(w),Z).setPosition(p.clone().addScaledVector(X,len*.45));
+      leaves.push({m,s:.7+.35*t,b:dirH.clone().multiplyScalar(.6).addScaledVector(UP,.6).normalize()})}}
+  const lf=packL(leaves,R);return LITED[key]={geo,leaf:lf,flowers:{},tris:barkTris+lf.n*2,barkTris}}
+
+/* 棕櫚、筆筒樹：一根樹幹，頂端一圈大葉；每片葉分 2～3 段卡，往外拱再下垂 */
+function liteCrown(si,v,budget,key){const sp=SPECIES[si],C=sp.crown,R=mulberry(7100+si*31+v*13),nano=budget<80;const B=new Bark();
+  const H=C.H*(v===1?1.3:v===2?.82:1)*(.95+.1*R());const az=R()*6.28,lean=(v===3?C.lean*2.6:C.lean)*DEG,bow=C.curve*(v===2?1.8:v===3?1.4:1);
+  const hd=new V3(Math.cos(az),0,Math.sin(az));const top=hd.clone().multiplyScalar(Math.sin(lean)*H);top.y=H*Math.cos(lean);
+  const mid=top.clone().multiplyScalar(.5).addScaledVector(hd,-bow*.35);const base=new V3(0,0,0);
+  B.tube(nano?[base,top]:[base,mid,top],nano?[C.r0,C.r1]:[C.r0,(C.r0+C.r1)/2,C.r1],0,nano?3:5);
+  const geo=B.geo();const barkTris=geo.index.count/3;
+  const flowers={};let flTris=0;
+  sp.flowers.forEach(F=>{const arr=[];const n=F.t==='coco'?(nano?1:2):1;
+    for(let k=0;k<n;k++){const d=new THREE.Object3D();const a=az+k*2.6;
+      if(F.geo==='crossHang')d.position.copy(top).add(new V3(Math.cos(a)*.3,-.15,Math.sin(a)*.3));else d.position.copy(top).add(new V3(0,-.05,0));
+      d.quaternion.setFromAxisAngle(UP,R()*6.28);d.scale.set(F.w,F.h,F.w);d.updateMatrix();arr.push({m:d.matrix.clone(),s:1,b:UP.clone()})}
+    flowers[F.t]=packL(arr,R);flTris+=n*4});
+  const cards=Math.floor((budget-barkTris-flTris)/2);let seg=nano?2:3;let nF=Math.min(C.maxF,Math.floor(cards/seg));if(nF<6&&seg>2){seg=2;nF=Math.min(C.maxF,Math.floor(cards/seg))}
+  const leaves=[];
+  for(let i=0;i<nF;i++){const t=i/(nF-1||1);const a=i*2.39996+R()*.3;const dirH=new V3(Math.cos(a),0,Math.sin(a));
+    let tilt=C.tilt0+(C.tilt1-C.tilt0)*t+(R()-.5)*10;const Lf=C.len*(1-.15*t)*(.9+.2*R())*(nano?1.1:1);const sl=Lf/seg;
+    let p=top.clone().addScaledVector(dirH,C.r1*.8);const roll=(R()<.5?-1:1)*(C.roll0+C.roll1*R());
+    for(let k=0;k<seg;k++){const tt=(tilt-C.droop*k*(1+.3*t))*DEG;const X=dirH.clone().multiplyScalar(Math.cos(tt)).addScaledVector(UP,Math.sin(tt)).normalize();
+      const w=C.w*(1-(C.taper||.35)*k/seg)*(nano?1.12:1);const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();
+      const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+      const m=new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(sl*1.06),Y.multiplyScalar(w),Z).setPosition(p.clone().addScaledVector(X,sl*.5));
+      leaves.push({m,s:Math.max(.62,Math.min(1.1,.95-.3*t+.1*R())),b:dirH.clone().multiplyScalar(.45).addScaledVector(UP,.85).normalize()});
+      p.addScaledVector(X,sl*.97)}}
+  const lf=packL(leaves,R);return LITED[key]={geo,leaf:lf,flowers,tris:barkTris+lf.n*2+flTris,barkTris}}
+/* 南洋杉：筆直樹幹，枝條一層層輪生（每層 4～5 枝），越往上越短 */
+function liteWhorl(si,v,budget,key){const sp=SPECIES[si],C=sp.whorl,R=mulberry(8300+v*19+budget),nano=budget<80;const B=new Bark();
+  const H=C.H*(v===1?1.2:v===2?.86:1);const lean=(v===3?6:0)*DEG,az=R()*6.28;const top=new V3(Math.cos(az)*Math.sin(lean)*H,H*Math.cos(lean),Math.sin(az)*Math.sin(lean)*H);
+  const base=new V3(0,0,0);B.tube([base,top.clone().multiplyScalar(.5),top],[C.r0,C.r0*.6,.04],0,nano?3:5);const geo=B.geo();const barkTris=geo.index.count/3;
+  const cards=Math.floor((budget-barkTris)/2);const per=nano?(C.per0||4):(C.per||5);const nW=Math.max(3,Math.floor((cards-1)/per));const leaves=[];const Rb=C.Rb*(v===2?1.2:1);
+  for(let w=0;w<nW;w++){const t=w/(nW-1);const h=C.h0+t*(H-C.h0-.7);const tp=base.clone().lerp(top,h/H);const L=Rb*Math.pow(1-t*(C.shrink||.9),1.05)+.45;
+    const tilt=(C.tilt0+C.tilt1*t)*DEG;const off=w*.63+R()*.2;
+    for(let k=0;k<per;k++){const a=off+k/per*6.283+(R()-.5)*.25;const dirH=new V3(Math.cos(a),0,Math.sin(a));
+      const X=dirH.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(UP,Math.sin(tilt)).normalize();const len=L*(.9+.2*R())*(nano?1.08:1);const wd=len*C.wMul*(nano?1.25:1);
+      const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();const roll=(R()<.5?-1:1)*(.35+.4*R());
+      const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+      leaves.push({m:new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(len),Y.multiplyScalar(wd),Z).setPosition(tp.clone().addScaledVector(X,len*.48)),s:Math.max(.6,Math.min(1.1,.66+.32*t+.1*R())),b:dirH.clone().multiplyScalar(.75).addScaledVector(UP,.55).normalize()})}}
+  {const X=UP.clone(),Z=new V3(1,0,0),Y=new V3().crossVectors(Z,X);leaves.push({m:new THREE.Matrix4().makeBasis(X.multiplyScalar(C.topLen||1.2),Y.multiplyScalar(.6),Z).setPosition(top.clone().addScaledVector(UP,.35)),s:1.05,b:UP.clone()})}
+  const lf=packL(leaves,R);return LITED[key]={geo,leaf:lf,flowers:{},tris:barkTris+lf.n*2,barkTris}}
+/* 板根：從樹幹基部往外伸的薄板，雙面 */
+function addButtress(B,o,r0,R,nano){const n=nano?3:o.n;const az0=R()*6.28;
+  const push=(a,b,c,nrm)=>{const base=B.p.length/3;for(const q of [a,b,c]){B.p.push(q.x,q.y,q.z);B.n.push(nrm.x,nrm.y,nrm.z)}B.uv.push(0,a.y,.6,b.y,1,c.y);B.i.push(base,base+1,base+2)};
+  for(let k=0;k<n;k++){const a=az0+k/n*6.283+(R()-.5)*.4;const d=new V3(Math.cos(a),0,Math.sin(a));const ext=o.ext*(.75+.5*R()),h=o.h*(.75+.5*R());
+    const top=d.clone().multiplyScalar(r0*.8);top.y=h;const bot=d.clone().multiplyScalar(r0*.8);bot.y=0;const out=d.clone().multiplyScalar(r0+ext);out.y=-.03;
+    const midp=d.clone().multiplyScalar(r0+ext*.38);midp.y=h*.32;const nrm=new V3(-d.z,0,d.x),nn=nrm.clone().negate();
+    push(top,midp,bot,nrm);push(midp,out,bot,nrm);push(bot,midp,top,nn);push(bot,out,midp,nn)}}
+/* 鱗木：筆直主幹，頂端二分叉兩次（2 → 4 枝），每個枝端一圈草狀葉叢 */
+function liteLepido(si,v,budget,key){const R=mulberry(9100+v*23+budget),nano=budget<80;const B=new Bark();
+  const H=(v===1?17:v===2?11:14)*(.95+.1*R());const lean=(v===3?7:1.5)*DEG,az=R()*6.28;
+  const top=new V3(Math.cos(az)*Math.sin(lean)*H,H*Math.cos(lean),Math.sin(az)*Math.sin(lean)*H);
+  B.tube(nano?[new V3(),top]:[new V3(),top.clone().multiplyScalar(.5),top],nano?[.55,.32]:[.6,.44,.32],0,nano?3:5);
+  const spread=(v===2?42:30)*DEG,tips=[];const lev=nano?1:2;let cur=[{p:top,d:UP.clone(),r:.3}];
+  for(let l=0;l<lev;l++){const nx=[];for(const c of cur){const a0=R()*6.28;for(const sd of [0,Math.PI]){const d=rotateAway(c.d,spread*(1+.15*l),a0+sd);
+      const L=(l===0?2.6:1.9)*(v===2?1.15:1)*(.9+.2*R());const e=c.p.clone().addScaledVector(d,L);B.tube([c.p,e],[c.r,c.r*.7],1,3);nx.push({p:e,d,r:c.r*.65})}}cur=nx}
+  const geo=B.geo();const barkTris=geo.index.count/3;const cards=Math.floor((budget-barkTris)/2);const per=Math.max(3,Math.floor(cards/cur.length));const leaves=[];
+  for(const tp of cur)for(let j=0;j<per;j++){const a=j/per*6.283+R()*.5;const dirH=new V3(Math.cos(a),0,Math.sin(a));
+    const tilt=(j%2?-25:15+20*R())*DEG;const X=dirH.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(UP,Math.sin(tilt)).add(tp.d.clone().multiplyScalar(.5)).normalize();
+    const len=(1.9+.4*R())*Math.sqrt(5/per+.3);const w=len*.55;
+    const n0=UP.clone().addScaledVector(X,-UP.dot(X)).normalize();const roll=(R()<.5?-1:1)*(.3+.5*R());
+    const Z=n0.clone().multiplyScalar(Math.cos(roll)).addScaledVector(new V3().crossVectors(X,n0),Math.sin(roll)).normalize();const Y=new V3().crossVectors(Z,X);
+    leaves.push({m:new THREE.Matrix4().makeBasis(X.clone().multiplyScalar(len),Y.multiplyScalar(w),Z).setPosition(tp.p.clone().addScaledVector(X,len*.45)),s:.8+.25*R(),b:dirH.clone().multiplyScalar(.6).addScaledVector(UP,.7).normalize()})}
+  const lf=packL(leaves,R);return LITED[key]={geo,leaf:lf,flowers:{},tris:barkTris+lf.n*2,barkTris}}
+function liteData(si,v,budget){budget=budget||290;const ultra=budget<250,micro=budget<150,nano=budget<80;const key=si+'_'+v+'_'+budget;if(LITED[key])return LITED[key];
+  if(SPECIES[si].radial)return liteTaxo(si,v,budget,key);if(SPECIES[si].builder==='lepido')return liteLepido(si,v,budget,key);if(SPECIES[si].builder==='crown')return liteCrown(si,v,budget,key);if(SPECIES[si].builder==='whorl')return liteWhorl(si,v,budget,key);if(SPECIES[si].builder==='pandan')return litePandan(si,v,budget,key);if(SPECIES[si].builder==='bamboo')return liteBamboo(si,v,budget,key);
+  const sp=SPECIES[si],L=sp.lite,d=treeData(si,v),R=mulberry(3100+si*53+v*17);
+  const BUDGET=budget, SEASONS4=['spring','summer','autumn','winter'];
+  // 枝幹：主幹 5 邊；大枝、第二層分枝 3 邊、一兩段；層狀和圓錐樹只留部分側枝（其他被葉子遮住）
+  const B=new Bark();const maxD=sp.arch==='dec'?2:1;let alt=0;
+  let limbN=0;for(const sg of d.segs){if(sg.depth>maxD||sg.rads[0]<.02)continue;if(nano&&sg.depth===1&&(sp.arch!=='dec'||++limbN>3))continue;
+    if(sp.arch!=='dec'&&sg.depth===1&&(alt++%((L.latKeep||2)+(micro?3:ultra?1:0))))continue;
+    if(sp.arch==='dec'&&sg.depth===2&&(micro||sg.rads[0]<(ultra?.075:.04)))continue;
+    const n=sg.pts.length;let idx;
+    if(sg.depth===0)idx=micro?(sp.arch==='dec'?[0,n-1]:[0,Math.round((n-1)/2),n-1]):ultra?[0,Math.round((n-1)/2),n-1]:[0,Math.round((n-1)/3),Math.round((n-1)*2/3),n-1];else if(sg.depth===1&&sp.arch==='dec'&&!ultra)idx=[0,Math.floor((n-1)/2),n-1];else idx=[0,n-1];
+    idx=[...new Set(idx)];B.tube(idx.map(i=>sg.pts[i]),idx.map(i=>sg.rads[i]),sg.depth,sg.depth===0?(nano?3:ultra?4:5):3)}
+  if(sp.buttress)addButtress(B,sp.buttress,d.segs.find(q=>q.depth===0).rads[0]*.85,R,nano);
+  const geo=B.geo();const barkTris=geo.index.count/3;
+  // 葉簇併成格子
+  const cells=new Map();for(const c of d.clusters){const k=Math.floor(c.p.x/L.cell)+','+Math.floor(c.p.y/L.cell)+','+Math.floor(c.p.z/L.cell);
+    let e=cells.get(k);if(!e){e={p:new V3(),n:new V3(),dn:0,hn:0,m:0};cells.set(k,e)}e.p.add(c.p);e.n.add(c.n);e.dn+=c.dn;e.hn+=c.hn;e.m++}
+  const list=[...cells.values()];let mn=new V3(1e9,1e9,1e9),mx=new V3(-1e9,-1e9,-1e9);
+  list.forEach(e=>{e.p.divideScalar(e.m);e.n.normalize();e.dn/=e.m;e.hn/=e.m;mn.min(e.p);mx.max(e.p)});
+  const cc=mn.clone().add(mx).multiplyScalar(.5);const rx=Math.max(.6,(mx.x-mn.x)/2,(mx.z-mn.z)/2),ry=Math.max(.6,(mx.y-mn.y)/2);
+  const outOf=pos=>{const q=pos.clone().sub(cc);return new V3(q.x/(rx*rx),q.y/(ry*ry),q.z/(rx*rx)).normalize()};
+  const dummy=new THREE.Object3D();
+  const mt=(pos,nrm,rz,sx,sy)=>{dummy.position.copy(pos);dummy.quaternion.identity();dummy.up.set(0,1,0);dummy.lookAt(pos.clone().add(nrm));dummy.rotateZ(rz);dummy.scale.set(sx,sy,1);dummy.updateMatrix();return dummy.matrix.clone()};
+  const subset=(arr,k)=>{for(let i=arr.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]}return arr.slice(0,k)};
+  // 自然數量的葉叢卡
+  let raw=[];
+  for(const e of list){const n=Math.floor(L.per)+(R()<L.per%1?1:0);
+    for(let k=0;k<n;k++){const pos=e.p.clone().addScaledVector(inSphere(R),L.jit);const out=outOf(pos);
+      raw.push({pos,out,nrm:out.clone().multiplyScalar(1-L.upF).addScaledVector(UP,L.upF).addScaledVector(rand3(R),.32).normalize(),
+        rz:L.rz!==undefined?(R()*2-1)*L.rz:R()*6.28,sz:L.size*(.8+.4*R()),s:Math.max(.62,Math.min(1.12,.66+.3*e.dn+.14*e.hn))})}}
+  // 預算：葉片在「葉量最多的季節」用掉的面數 + 花保留 40 面，總和不超過 290
+  const hasF=sp.flowers.length>0;const dMax=Math.max(...SEASONS4.map(se=>sp.seasons[se].d));
+  const nL=Math.min(raw.length,Math.floor((BUDGET-barkTris-(hasF?(nano?Math.round((L.flRes||20)*.45):(L.flRes||(micro?20:ultra?28:40))):0))/(2*Math.max(.01,dMax))));
+  const kL=Math.min(nano?2.6:micro?2.3:ultra?1.85:1.5,Math.sqrt(raw.length/Math.max(1,nL)));
+  raw=subset(raw,nL);
+  const leaves=raw.map(o=>({m:mt(o.pos,o.nrm,o.rz,o.sz*kL*(L.aspect?Math.sqrt(L.aspect):1),o.sz*kL/(L.aspect?Math.sqrt(L.aspect):1)),s:o.s,b:o.out.clone().multiplyScalar(.8).addScaledVector(UP,.45).normalize()}));
+  // 花果：每一季剩下的面數才分給花，數量少時把花卡放大
+  const used={};SEASONS4.forEach(se=>used[se]=barkTris+2*nL*sp.seasons[se].d);
+  const flowers={};
+  sp.flowers.forEach(F=>{const gt=F.geo==='plane'?2:4;let rawF=[];
+    for(const e of list){if(!F.sel(e))continue;const n=Math.floor(F.per*.8)+(R()<(F.per*.8)%1?1:0);
+      for(let k=0;k<n;k++){const pos=e.p.clone().addScaledVector(inSphere(R),L.jit*1.1);rawF.push({pos,out:outOf(pos),sc:(.8+.4*R())*L.flS,s:Math.max(.84,Math.min(1.1,.84+.18*e.dn+.1*e.hn)),r1:R(),r2:R(),j:rand3(R)})}}
+    let allow=rawF.length;
+    for(const se of SEASONS4){const f=(sp.seasons[se].fl||{})[F.t]||0;if(f>0)allow=Math.min(allow,Math.floor((BUDGET-used[se])/(gt*f)))}
+    allow=Math.max(0,allow);const kF=Math.min(nano?3.2:micro?2.6:ultra?2.1:1.7,Math.sqrt(rawF.length/Math.max(1,allow)));
+    rawF=subset(rawF,allow);
+    for(const se of SEASONS4){const f=(sp.seasons[se].fl||{})[F.t]||0;used[se]+=allow*gt*f}
+    flowers[F.t]=packL(rawF.map(o=>{let m;const sc=o.sc*kF;
+      if(F.geo==='plane'){const pos=o.pos.clone().addScaledVector(o.out,.25);const nrm=(F.face==='up'?o.out.clone().lerp(UP,.6):o.out.clone()).addScaledVector(o.j,.45).normalize();m=mt(pos,nrm,o.r1*6.28,F.w*sc,F.h*sc)}
+      else{dummy.position.copy(o.pos);dummy.quaternion.setFromAxisAngle(UP,o.r2*6.28);const hh=F.fixH?Math.max(.5,o.pos.y-.25)*(.45+.5*o.r1):F.h*sc;dummy.scale.set(F.w*(F.fixH?o.sc*1.4:sc),hh,F.w*(F.fixH?o.sc*1.4:sc));dummy.updateMatrix();m=dummy.matrix.clone()}
+      return {m,s:o.s,b:o.out}}),R)});
+  const lf=packL(leaves,R);
+  let tris=0;for(const se of SEASONS4){const st=sp.seasons[se];let t=Math.round(lf.n*st.d)*2;for(const k in flowers){const F=sp.flowers.find(f=>f.t===k);t+=Math.round(flowers[k].n*((st.fl&&st.fl[k])||0))*(F.geo==='plane'?2:4)}tris=Math.max(tris,t)}tris+=barkTris;
+  return LITED[key]={geo,leaf:lf,flowers,tris,barkTris}}
+function packL(list,R){const n=list.length;for(let i=n-1;i>0;i--){const j=Math.floor(R()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
+  const mats=new Float32Array(n*16),shade=new Float32Array(n),rnd=new Float32Array(n),nrm=new Float32Array(Math.max(1,n)*3);
+  list.forEach((o,i)=>{o.m.toArray(mats,i*16);shade[i]=o.s;rnd[i]=R();nrm[i*3]=o.b.x;nrm[i*3+1]=o.b.y;nrm[i*3+2]=o.b.z});return {mats,shade,rnd,nrm,n}}
+const FOLD=(()=>{const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute([-.5,-.5,-.18, .5,-.5,.12, .5,.5,-.18, -.5,.5,.12],3));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,1,0,1,1,0,1],2));g.setAttribute('normal',new THREE.Float32BufferAttribute([0,0,1,0,0,1,0,0,1,0,0,1],3));
+  g.setIndex([0,1,3,1,2,3]);return g})();
+
+/* ======================================================================
+   以下是小園長加的部分：把原型的「輕量寫實版」樹（120 面／60 面）烘成遊戲用的網格
+   每種樹、每種外觀烘成兩個網格：樹幹（樹皮貼圖）＋葉片卡（葉子貼圖，含花果），
+   遊戲裡同一種樹的幾百棵一次畫完（InstancedMesh）。季節先固定夏天。
+   ====================================================================== */
+const PKT = window.PK = window.PK || {};
+const LAYER = { palm: 'tall', fern: 'mid', araucaria: 'tall', kapok: 'tall', dipt: 'tall', sequoia: 'tall', monkey: 'tall', ginkgo: 'tall', lepido: 'tall' };
+// 葉子貼圖＋夏天會出現的花果貼圖，併成一張（同一個材質）
+const ATLAS = {};
+function atlasOf(si){
+  if (ATLAS[si]) return ATLAS[si];
+  const sp = SPECIES[si], st = sp.seasons.summer, lt = getLiteTex(sp.id), li = lt.image;
+  const fls = sp.flowers.filter(F => ((st.fl || {})[F.t] || 0) > 0);
+  const H = li.height, imgs = fls.map(F => getFlowerTex(F.t).image), ws = imgs.map(im => Math.round(im.width * H / im.height));
+  const W = li.width + ws.reduce((a, b) => a + b, 0), c = cv(W, H), g = c.getContext('2d');
+  g.drawImage(li, 0, 0);
+  const reg = { leaf: [0, li.width / W] }; let x = li.width;
+  fls.forEach((F, k) => { g.drawImage(imgs[k], x, 0, ws[k], H); reg[F.t] = [x / W, ws[k] / W]; x += ws[k]; });
+  const t = tx(c); t.colorSpace = THREE.SRGBColorSpace;
+  return ATLAS[si] = { tex: t, reg };
+}
+const BARKT = {};
+function barkTex(si){ return BARKT[si] || (BARKT[si] = barkTexture(SPECIES[si].bark[0], SPECIES[si].bark[1])); }
+// 風：整棵依高度彎（tall 小、mid 大）；葉片另外依葉卡中心輕輕抖
+function windPatch(m, amp, flutter, leaf){
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uTime = PKT.wind; sh.uniforms.uAmp = { value: amp };
+    sh.vertexShader = 'uniform float uTime;\nuniform float uAmp;\n' + (flutter ? 'attribute vec3 aCen;\n' : '') + sh.vertexShader.replace('#include <begin_vertex>',
+      `#include <begin_vertex>
+       #ifdef USE_INSTANCING
+         float wph = instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
+       #else
+         float wph = 0.0;
+       #endif
+       float wk = max(position.y, 0.0); wk = wk * wk * uAmp;
+       transformed.x += (sin(uTime * 1.3 + wph) * 0.7 + 0.25 * sin(uTime * 2.9 + wph * 1.7)) * wk;
+       transformed.z += cos(uTime * 1.05 + wph * 1.3) * wk * 0.5;
+       ${flutter ? 'transformed += vec3(sin(uTime * 5.1 + aCen.x * 3.1 + aCen.y * 1.7 + wph), 0.6 * sin(uTime * 4.3 + aCen.z * 2.7 + aCen.y * 2.3), cos(uTime * 4.7 + aCen.y * 2.9 + aCen.x * 1.3)) * 0.04;' : ''}`);
+    // 葉片卡兩面都用同一個朝外的法線（原型的做法），背面不會變黑
+    if (leaf) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n normal = normalize(vNormal);');
+  };
+  m.customProgramCacheKey = () => 'tree' + (flutter ? 1 : 0) + (leaf ? 1 : 0);
+  return m;
+}
+const MATS = {};
+function matsOf(si){
+  if (MATS[si]) return MATS[si];
+  const amp = LAYER[SPECIES[si].id] === 'mid' ? 0.0045 : 0.0011, A = atlasOf(si);
+  return MATS[si] = {
+    bark: windPatch(new THREE.MeshLambertMaterial({ map: barkTex(si) }), amp, false, false),
+    leaf: windPatch(new THREE.MeshLambertMaterial({ map: A.tex, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true }), amp, true, true),
+    leafD: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: A.tex, alphaTest: 0.5 })
+  };
+}
+const _m4 = new THREE.Matrix4(), _v = new V3(), _n = new V3(), _c = new THREE.Color();
+// 把一組卡片（FOLD 或花果卡）烘進同一個網格
+function pushCards(out, geo, pk, colorFn, region){
+  const P = geo.attributes.position, UV = geo.attributes.uv, idx = geo.index ? geo.index.array : null;
+  const order = idx || [...Array(P.count).keys()];
+  for (let i = 0; i < pk.n; i++){
+    _m4.fromArray(pk.mats, i * 16);
+    const cx = pk.mats[i * 16 + 12], cy = pk.mats[i * 16 + 13], cz = pk.mats[i * 16 + 14];
+    _n.set(pk.nrm[i * 3], pk.nrm[i * 3 + 1], pk.nrm[i * 3 + 2]);
+    colorFn(i, _c);
+    for (const vi of order){
+      _v.fromBufferAttribute(P, vi).applyMatrix4(_m4);
+      out.p.push(_v.x, _v.y, _v.z); out.n.push(_n.x, _n.y, _n.z); out.c.push(_c.r, _c.g, _c.b); out.cen.push(cx, cy, cz);
+      out.uv.push(region[0] + UV.getX(vi) * region[1], UV.getY(vi));
+    }
+  }
+}
+// 烘一棵樹：si 樹種、v 外觀（0 標準／1 高挑／2 開展／3 斜生）、budget 115（近看 120 面）或 58（遠處 60 面）
+const BAKED = {};
+function bake(si, v, budget){
+  const key = si + '_' + v + '_' + budget; if (BAKED[key]) return BAKED[key];
+  const sp = SPECIES[si], d = liteData(si, v, budget), st = sp.seasons.summer, A = atlasOf(si);
+  const ca = C(st.a), cb = C(st.b), mix = (st.mix || []).map(([c, p]) => [C(c), p]);
+  const out = { p: [], n: [], c: [], cen: [], uv: [] };
+  // 葉片顏色：照原型 applySeason（兩色之間隨機＋少量雜色＋樹冠內深外淺）
+  pushCards(out, FOLD, d.leaf, (i, c) => {
+    const r = d.leaf.rnd[i]; c.copy(ca).lerp(cb, r);
+    let q = (r * 13.7) % 1; for (const [mc, p] of mix){ if (q < p){ c.copy(mc).lerp(cb, 0.15); break; } q -= p; }
+    c.multiplyScalar(d.leaf.shade[i] * (0.9 + 0.2 * ((r * 7.13) % 1)));
+  }, A.reg.leaf);
+  // 夏天的花果（棕櫚的椰子、筆筒樹的捲曲新芽）
+  let flTris = 0;
+  sp.flowers.forEach(F => {
+    const f = (st.fl || {})[F.t] || 0, pk = d.flowers[F.t];
+    if (!f || !pk || !A.reg[F.t]) return;
+    const n = Math.round(pk.n * f), sub = { n, mats: pk.mats, nrm: pk.nrm, shade: pk.shade, rnd: pk.rnd };
+    pushCards(out, GEO[F.geo], sub, (i, c) => { const k = pk.shade[i] * (0.92 + 0.16 * pk.rnd[i]); c.setRGB(k, k, k); }, A.reg[F.t]);
+    flTris += n * (F.geo === 'plane' ? 2 : 4);
+  });
+  const leaf = new THREE.BufferGeometry();
+  leaf.setAttribute('position', new THREE.Float32BufferAttribute(out.p, 3));
+  leaf.setAttribute('normal', new THREE.Float32BufferAttribute(out.n, 3));
+  leaf.setAttribute('color', new THREE.Float32BufferAttribute(out.c, 3));
+  leaf.setAttribute('uv', new THREE.Float32BufferAttribute(out.uv, 2));
+  leaf.setAttribute('aCen', new THREE.Float32BufferAttribute(out.cen, 3));
+  leaf.computeBoundingSphere();
+  const bark = d.geo.clone(); bark.computeBoundingSphere();
+  // 很遠時的樹冠剪影：葉卡中心的範圍
+  let y0 = 1e9, y1 = -1e9, rx = 0;
+  for (let i = 0; i < d.leaf.n; i++){ const x = d.leaf.mats[i * 16 + 12], y = d.leaf.mats[i * 16 + 13], z = d.leaf.mats[i * 16 + 14]; y0 = Math.min(y0, y); y1 = Math.max(y1, y); rx = Math.max(rx, Math.hypot(x, z)); }
+  const tris = (bark.index ? bark.index.count : bark.attributes.position.count) / 3 + d.leaf.n * 2 + flTris;
+  return BAKED[key] = { bark, leaf, tris, crown: { y: (y0 + y1) / 2, r: Math.max(1, rx * 0.9 + 0.6), h: Math.max(0.8, (y1 - y0) / 2 + 0.8) } };
+}
+PKT.trees = {
+  SPECIES, LAYER, VARIANTS: 4, NEAR: 115, MID: 58,
+  index: id => SPECIES.findIndex(s => s.id === id),
+  bake, mats: matsOf,
+  far: si => SPECIES[si].seasons.summer.a,
+  name: si => SPECIES[si].name
+};
+})();
+</script>

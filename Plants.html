@@ -9,128 +9,111 @@ const PK = window.PK;
 const { clamp, lerp, rng } = PK.util;
 const V3 = THREE.Vector3;
 
-/* ---------- 幾何小工具：把很多零件合成一個網格，每個面顏色略有深淺 ---------- */
+/* ---------- 幾何小工具：把很多零件合成一個網格 ----------
+   每個面顏色略有深淺；leaf＝1 的面是葉子（會在顯示卡上輕輕抖動，並做「樹冠內深外淺」的明暗）。
+   參考小市長種樹預覽的做法：彎曲的樹幹分枝、葉叢長在枝端、樹冠中間和下面暗、外面和上面亮。 */
 class GB {
-  constructor(r){ this.p = []; this.c = []; this.r = r; this._c = new THREE.Color(); }
-  col(hex){ return this._c.set(hex); }
-  tri(a, b, c, hex, jit){
-    const k = 1 - (jit || 0.1) + this.r() * (jit || 0.1) * 2, cc = this.col(hex);
+  constructor(r){ this.p = []; this.c = []; this.l = []; this.r = r; this._c = new THREE.Color(); }
+  col(hex){ return hex && hex.isColor ? this._c.copy(hex) : this._c.set(hex); }
+  tri(a, b, c, hex, jit, leaf){
+    const J = jit === undefined ? 0.1 : jit, k = 1 - J + this.r() * J * 2, cc = this.col(hex), lf = leaf ? 1 : 0;
     this.p.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-    for (let q = 0; q < 3; q++) this.c.push(cc.r * k, cc.g * k, cc.b * k);
+    for (let q = 0; q < 3; q++){ this.c.push(cc.r * k, cc.g * k, cc.b * k); this.l.push(lf); }
   }
-  add(geo, hex, m, jit){
+  add(geo, hex, m, jit, leaf){
     const g = geo.index ? geo.toNonIndexed() : geo.clone();
     geo.dispose(); g.applyMatrix4(m);
-    const a = g.attributes.position.array, cc = this.col(hex).clone(), J = jit === undefined ? 0.1 : jit;
+    const a = g.attributes.position.array, cc = this.col(hex).clone(), J = jit === undefined ? 0.1 : jit, lf = leaf ? 1 : 0;
     for (let i = 0; i < a.length; i += 9){
       const k = 1 - J + this.r() * J * 2;
       for (let q = 0; q < 9; q++) this.p.push(a[i + q]);
-      for (let q = 0; q < 3; q++) this.c.push(cc.r * k, cc.g * k, cc.b * k);
+      for (let q = 0; q < 3; q++){ this.c.push(cc.r * k, cc.g * k, cc.b * k); this.l.push(lf); }
     }
     g.dispose();
+  }
+  // 明暗：樹冠（葉子）越靠中間、越下面越暗；樹幹靠地面的地方暗一點
+  shade(){
+    const P = this.p, n = P.length / 9;
+    let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9, any = false;
+    for (let t = 0; t < n; t++){
+      if (!this.l[t * 3]) continue; any = true;
+      for (let q = 0; q < 3; q++){ const i = t * 9 + q * 3; x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); z0 = Math.min(z0, P[i + 2]); z1 = Math.max(z1, P[i + 2]); }
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2, rx = Math.max(0.4, (x1 - x0) / 2, (z1 - z0) / 2), ry = Math.max(0.3, (y1 - y0) / 2);
+    for (let t = 0; t < n; t++){
+      const i = t * 9, mx = (P[i] + P[i + 3] + P[i + 6]) / 3, my = (P[i + 1] + P[i + 4] + P[i + 7]) / 3, mz = (P[i + 2] + P[i + 5] + P[i + 8]) / 3;
+      let s;
+      if (this.l[t * 3] && any){
+        const qx = mx - cx, qy = my - cy, qz = mz - cz;
+        const dn = Math.min(1.2, Math.sqrt((qx * qx + qz * qz) / (rx * rx) + (qy * qy) / (ry * ry))), hn = (my - y0) / (y1 - y0 + 1e-3);
+        s = clamp(0.6 + 0.3 * dn + 0.17 * hn, 0.55, 1.12);
+      } else s = lerp(0.68, 1, clamp(my / 2.2, 0, 1));
+      for (let q = 0; q < 9; q++) this.c[i + q] *= s;
+    }
+    return this;
   }
   geo(){
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(this.l, 1));
     g.computeVertexNormals(); g.computeBoundingSphere();
     return g;
   }
 }
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _up = new V3(0, 1, 0);
 const mtx = (x, y, z, rx, ry, rz, sx, sy, sz) => new THREE.Matrix4().compose(new V3(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz, 'YXZ')).clone(), new V3(sx, sy === undefined ? sx : sy, sz === undefined ? sx : sz));
-// 兩點之間的一段圓柱（樹幹、枝條）
-function seg(gb, a, b, r0, r1, sides, hex){
-  const d = new V3().subVectors(b, a), l = d.length();
-  const g = new THREE.CylinderGeometry(r1, r0, l, sides, 1, true);
-  const q = new THREE.Quaternion().setFromUnitVectors(_up, d.normalize());
-  gb.add(g, hex, new THREE.Matrix4().compose(new V3().addVectors(a, b).multiplyScalar(0.5), q, new V3(1, 1, 1)));
-}
-// 一片葉子（中間凸起成 V 字形）；pin＝羽狀鋸齒
-function frond(gb, base, yaw, pitch, len, wid, droop, n, hex, pin){
+const perp = d => new V3().crossVectors(d, Math.abs(d.y) < 0.9 ? _up : new V3(1, 0, 0)).normalize();
+// 羽狀複葉：沿著一根拱起的葉軸，兩側長出一片片細長的小葉（每片 1 面）
+//   n＝每側幾片；leaf＝小葉最長多長；fwd＝小葉往葉尖斜的角度；hang＝小葉往下垂（棕櫚的 V 字形）
+//   shape：'palm' 中間最長、'fern' 靠基部最長往尖端收、'cycad' 幾乎一樣長
+function pinnate(gb, base, yaw, pitch, len, droop, n, leaf, fwd, hang, shape, ca, cb){
   const f = new V3(Math.cos(yaw), 0, Math.sin(yaw)), sd = new V3(-f.z, 0, f.x);
-  const C = [], Lp = [], Rp = [];
-  for (let k = 0; k <= n; k++){
-    const s = k / n, hd = len * s * Math.cos(pitch), v = len * s * Math.sin(pitch) - droop * s * s * len;
-    const c = base.clone().addScaledVector(f, hd).add(new V3(0, v, 0));
-    const w = wid * Math.pow(Math.sin(Math.PI * Math.min(1, 0.08 + s * 0.95)), 0.7);
-    const z = pin && k % 2 ? w * 0.45 : 0;
-    C.push(c);
-    Lp.push(c.clone().addScaledVector(sd, w).add(new V3(0, -w * 0.3, 0)).addScaledVector(f, z));
-    Rp.push(c.clone().addScaledVector(sd, -w).add(new V3(0, -w * 0.3, 0)).addScaledVector(f, -z));
+  const at = s => base.clone().addScaledVector(f, len * s * Math.cos(pitch)).add(new V3(0, len * s * Math.sin(pitch) - droop * s * s * len, 0));
+  const prof = t => shape === 'fern' ? (t < 0.3 ? 0.7 + t / 0.3 * 0.3 : 1 - (t - 0.3) / 0.7 * 0.88) : shape === 'cycad' ? (t < 0.85 ? 0.8 + t * 0.2 : 1 - (t - 0.85) * 4) : Math.pow(Math.sin(Math.PI * (0.1 + 0.88 * t)), 0.6);
+  for (let i = 0; i < n; i++){
+    const t0 = (i + 0.15) / n, t1 = Math.min(1, t0 + 0.75 / n), p0 = at(t0), p1 = at(t1);
+    const tan = p1.clone().sub(p0).normalize(), up = new V3().crossVectors(sd, tan).normalize();
+    const L = leaf * prof((t0 + t1) / 2);
+    for (const sg of [1, -1]){
+      const d = sd.clone().multiplyScalar(sg * Math.cos(fwd)).addScaledVector(tan, Math.sin(fwd)).addScaledVector(up, -hang).normalize();
+      const tip = p0.clone().addScaledVector(d, L);
+      gb.tri(p0, p1, tip, (i + (sg > 0 ? 0 : 1)) % 2 ? cb : ca, 0.12, 1);
+    }
   }
-  for (let k = 0; k < n; k++){
-    gb.tri(C[k], Lp[k], C[k + 1], hex); gb.tri(Lp[k], Lp[k + 1], C[k + 1], hex);
-    gb.tri(C[k], C[k + 1], Rp[k], hex); gb.tri(Rp[k], C[k + 1], Rp[k + 1], hex);
+  const e = at(1), b2 = at(1 - 0.6 / n);   // 葉尖最後一小片
+  gb.tri(b2, e.clone().addScaledVector(sd, leaf * 0.12), e.clone().add(new V3(0, -leaf * 0.1, 0)).addScaledVector(f, leaf * 0.35), ca, 0.12, 1);
+}
+// 一叢闊葉：幾片尖橢圓形的葉子（每片沿中肋對折，2 面）從中心往外散開
+function rosette(gb, r, c, nrm, n, len, wid, ca, cb){
+  const u = perp(nrm), v = new V3().crossVectors(nrm, u).normalize(), a0 = r() * 6.283;
+  for (let i = 0; i < n; i++){
+    const a = a0 + i / n * 6.283 + (r() - 0.5) * 0.5, L = len * (0.8 + r() * 0.4);
+    const d = u.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a)).addScaledVector(nrm, 0.25 + r() * 0.35).normalize();
+    const sd = new V3().crossVectors(nrm, d).normalize();
+    const B = c.clone().addScaledVector(d, L * 0.08), T = c.clone().addScaledVector(d, L).addScaledVector(nrm, -L * 0.15);
+    const M = c.clone().addScaledVector(d, L * 0.42), W = wid * L;
+    const Lp = M.clone().addScaledVector(sd, W).addScaledVector(nrm, -W * 0.3), Rp = M.clone().addScaledVector(sd, -W).addScaledVector(nrm, -W * 0.3);
+    const cl = i % 2 ? cb : ca;
+    gb.tri(B, Lp, T, cl, 0.12, 1); gb.tri(B, T, Rp, cl, 0.12, 1);
   }
 }
 const ico = (r, d) => new THREE.IcosahedronGeometry(r, d || 0);
+const mixC = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
 
-/* ---------- 植物種類：build(亂數, 品質 1=近 0=遠) 回傳 { geo, crown:{ y, r, h } }（crown 給遠處剪影用） ---------- */
+/* ---------- 植物種類：build(亂數, 品質 1=近 0=遠, 外觀 0 標準／1 高挑／2 開展) → { geo, crown:{ y, r, h } } ----------
+   樹木近處每棵 50～150 面，遠處簡化版 30～70 面；crown 給很遠時的樹冠剪影用。 */
 const SPECIES = [
-  { key: 'palm', layer: 'tall', far: '#4E6E36', build(r, q){
-    const gb = new GB(r), h = 7 + r() * 4, lean = 0.5 + r() * 1.3, la = r() * 6.283, ns = q ? 6 : 3;
-    let prev = new V3(0, 0, 0);
-    for (let k = 1; k <= ns; k++){
-      const s = k / ns, p = new V3(Math.cos(la) * lean * s * s, h * s, Math.sin(la) * lean * s * s);
-      seg(gb, prev, p, lerp(0.3, 0.2, s - 1 / ns), lerp(0.3, 0.2, s), q ? 6 : 4, k % 2 ? '#7A6650' : '#6B5843'); prev = p;
-    }
-    const nf = q ? 8 + Math.floor(r() * 4) : 6;
-    for (let i = 0; i < nf; i++) frond(gb, prev, i / nf * 6.283 + r() * 0.4, 0.35 + r() * 0.3, 3.4 + r() * 1.1, 0.42, 0.75 + r() * 0.3, q ? 5 : 2, i % 2 ? '#5F7F3A' : '#6E8C3F', q);
-    if (q) for (let i = 0; i < 3; i++) gb.add(ico(0.16), '#6B4E2E', mtx(prev.x + Math.cos(i * 2.1) * 0.25, prev.y - 0.25, prev.z + Math.sin(i * 2.1) * 0.25, 0, 0, 0, 1));
-    return { geo: gb.geo(), crown: { y: prev.y - 0.4, r: 3.4, h: 1.4 } };
-  } },
-  { key: 'treefern', layer: 'tall', far: '#3F6430', build(r, q){
-    const gb = new GB(r), h = 3.5 + r() * 3;
-    seg(gb, new V3(0, 0, 0), new V3(0, h * 0.5, 0), 0.32, 0.24, q ? 7 : 4, '#5A4433');
-    seg(gb, new V3(0, h * 0.5, 0), new V3(r() * 0.3, h, r() * 0.3), 0.24, 0.2, q ? 7 : 4, '#4E3B2C');
-    const top = new V3(0, h, 0), nf = q ? 10 + Math.floor(r() * 4) : 6;
-    if (q) gb.add(ico(0.32), '#4F5A2E', mtx(0, h, 0, 0, 0, 0, 1, 0.6, 1));
-    for (let i = 0; i < nf; i++) frond(gb, top, i / nf * 6.283 + r() * 0.3, 0.55 + r() * 0.35, 2.8 + r() * 0.8, 0.45, 0.9, q ? 5 : 2, i % 2 ? '#4F7330' : '#5A7F37', q);
-    return { geo: gb.geo(), crown: { y: h, r: 2.8, h: 1.2 } };
-  } },
-  { key: 'araucaria', layer: 'tall', far: '#2E4A2B', build(r, q){
-    const gb = new GB(r), h = 13 + r() * 9, tiers = q ? 6 + Math.floor(r() * 3) : 4, sides = q ? 7 : 5;
-    seg(gb, new V3(0, 0, 0), new V3(0, h, 0), 0.42, 0.12, q ? 6 : 4, '#5B4632');
-    for (let t = 0; t < tiers; t++){
-      const s = t / (tiers - 1), y = h * (0.45 + s * 0.5), rad = lerp(3.0, 0.9, s) * (0.85 + r() * 0.3);
-      gb.add(new THREE.ConeGeometry(rad, 1.1 + (1 - s) * 0.6, sides), t % 2 ? '#2F4A26' : '#36532C', mtx(0, y, 0, (r() - 0.5) * 0.12, r() * 6, 0, 1));
-    }
-    gb.add(new THREE.ConeGeometry(0.6, 1.6, sides), '#3B5A2F', mtx(0, h + 0.3, 0, 0, 0, 0, 1));
-    return { geo: gb.geo(), crown: { y: h * 0.72, r: 2.4, h: h * 0.3 } };
-  } },
-  { key: 'cycad', layer: 'mid', far: '#556B2F', build(r, q){
-    const gb = new GB(r), h = 0.8 + r() * 1.1;
-    seg(gb, new V3(0, 0, 0), new V3(0, h, 0), 0.4, 0.32, q ? 7 : 4, '#6A5A3E');
-    if (q) gb.add(new THREE.CylinderGeometry(0.42, 0.42, 0.18, 7), '#5E5036', mtx(0, h * 0.4, 0, 0, 0, 0, 1));
-    const top = new V3(0, h, 0), nf = q ? 12 + Math.floor(r() * 5) : 7;
-    for (let i = 0; i < nf; i++) frond(gb, top, i / nf * 6.283 + r() * 0.3, 0.5 + r() * 0.45, 1.8 + r() * 0.6, 0.28, 0.25, q ? 4 : 2, i % 2 ? '#556B2F' : '#617A35', q);
-    return { geo: gb.geo(), crown: { y: h + 0.5, r: 1.8, h: 0.9 } };
-  } },
-  { key: 'broadleaf', layer: 'mid', far: '#3F6B3A', build(r, q){
-    const gb = new GB(r), h = 5 + r() * 3.5;
-    seg(gb, new V3(0, 0, 0), new V3(0, h * 0.6, 0), 0.38, 0.26, q ? 6 : 4, '#6B5440');
-    const nb = q ? 3 : 2, tops = [];
-    for (let b = 0; b < nb; b++){
-      const a = b / nb * 6.283 + r(), p = new V3(Math.cos(a) * (1.2 + r()), h * (0.85 + r() * 0.2), Math.sin(a) * (1.2 + r()));
-      seg(gb, new V3(0, h * 0.55, 0), p, 0.22, 0.12, q ? 5 : 3, '#6B5440'); tops.push(p);
-    }
-    const nl = q ? 5 : 3;
-    for (let i = 0; i < nl; i++){
-      const t = tops[i % tops.length], s = 1.8 + r() * 1.2;
-      gb.add(ico(1), i % 2 ? '#3F6B3A' : '#4C7A40', mtx(t.x + (r() - 0.5) * 1.5, t.y + 0.6 + r() * 0.8, t.z + (r() - 0.5) * 1.5, r(), r() * 6, r(), s, s * 0.75, s), 0.14);
-    }
-    return { geo: gb.geo(), crown: { y: h + 0.8, r: 3.3, h: 2.0 } };
-  } },
+  // 高層、中層的樹木改由 Trees.html（熱帶與侏羅紀樹種原型）提供
   { key: 'bigfern', layer: 'low', build(r, q){
     const gb = new GB(r), nf = q ? 7 + Math.floor(r() * 3) : 4, o = new V3(0, 0.05, 0);
-    for (let i = 0; i < nf; i++) frond(gb, o, i / nf * 6.283 + r() * 0.4, 0.75 + r() * 0.35, 1.4 + r() * 0.8, 0.3, 0.75, q ? 3 : 2, i % 2 ? '#4F7330' : '#5C8238', q);
-    return { geo: gb.geo() };
+    for (let i = 0; i < nf; i++) pinnate(gb, o, i / nf * 6.283 + r() * 0.4, 0.8 + r() * 0.35, 1.4 + r() * 0.8, 0.8, q ? 5 : 3, 0.42, 0.6, 0.1, 'fern', mixC('#4F7330', '#5C8238', r()), mixC('#456A2C', '#66903F', r()));
+    return { geo: gb.shade().geo() };
   } },
   { key: 'shrub', layer: 'low', build(r, q){
     const gb = new GB(r), n = q ? 3 + Math.floor(r() * 3) : 2;
-    for (let i = 0; i < n; i++){ const s = 0.6 + r() * 0.5; gb.add(ico(1), i % 2 ? '#48683A' : '#55783F', mtx((r() - 0.5) * 1.1, s * 0.6, (r() - 0.5) * 1.1, r(), r() * 6, r(), s, s * 0.8, s), 0.14); }
-    return { geo: gb.geo() };
+    for (let i = 0; i < n; i++){ const s = 0.6 + r() * 0.5, c = new V3((r() - 0.5) * 1.1, s * 0.55, (r() - 0.5) * 1.1); rosette(gb, r, c, c.clone().setY(1.2).normalize(), q ? 5 : 4, s * 0.9, 0.4, mixC('#48683A', '#5E8244', r()), mixC('#3F5E34', '#557A3E', r())); }
+    return { geo: gb.shade().geo() };
   } },
   { key: 'grass', layer: 'ground', build(r){
     const gb = new GB(r), n = 5 + Math.floor(r() * 3);
@@ -176,7 +159,7 @@ function plantMat(amp){
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, side: THREE.DoubleSide });
   m.onBeforeCompile = sh => {
     sh.uniforms.uTime = PK.wind; sh.uniforms.uAmp = { value: amp };
-    sh.vertexShader = 'uniform float uTime;\nuniform float uAmp;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+    sh.vertexShader = 'uniform float uTime;\nuniform float uAmp;\nattribute float aLeaf;\n' + sh.vertexShader.replace('#include <begin_vertex>',
       `#include <begin_vertex>
        #ifdef USE_INSTANCING
          float wph = instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
@@ -185,39 +168,49 @@ function plantMat(amp){
        #endif
        float wk = max(position.y, 0.0); wk = wk * wk * uAmp;
        transformed.x += (sin(uTime * 1.3 + wph) + 0.35 * sin(uTime * 3.1 + wph * 2.0)) * wk;
-       transformed.z += cos(uTime * 1.05 + wph * 1.3) * wk * 0.7;`);
+       transformed.z += cos(uTime * 1.05 + wph * 1.3) * wk * 0.7;
+       transformed += vec3(sin(uTime * 4.3 + wph * 3.0 + position.y * 1.7), 0.5 * sin(uTime * 3.7 + position.x * 2.1), cos(uTime * 4.1 + position.z * 1.9)) * aLeaf * 0.045;`);
   };
   return m;
 }
 
 /* ---------- 種到島上 ---------- */
 function build(W, opt){
-  const R = rng(W.seed ^ 0xA11CE), HALF = W.HALF, CELL = W.CELL, N = W.N, CS = CELL * W.CC, NCH = W.CH * W.CH;
+  const R = rng(W.seed ^ 0xA11CE), HALF = W.HALF, CELL = W.CELL, N = W.N, CS = CELL * W.CC, NCH = W.CH * W.CH, FM = W.feat.M;
   const group = new THREE.Group();
   const mats = {}; for (const k in WIND) mats[k] = plantMat(WIND[k]);
   const farMat = new THREE.MeshStandardMaterial({ flatShading: true, roughness: 1 });
-  const kinds = [];
+  const kinds = [], newCh = () => Array.from({ length: NCH }, () => ({ m: [], f: [], c: [] }));
   SPECIES.forEach((sp, si) => {
     for (let v = 0; v < 3; v++){
-      const near = sp.build(rng(1000 + si * 31 + v), 1);
-      const hasMid = sp.layer !== 'ground';
-      const mid = hasMid ? sp.build(rng(1000 + si * 31 + v), 0) : null;
-      kinds.push({ sp, layer: sp.layer, near, mid, ch: Array.from({ length: NCH }, () => ({ m: [], f: [], c: [] })), total: 0 });
+      const near = sp.build(rng(1000 + si * 31 + v), 1, v);
+      const mid = sp.layer !== 'ground' ? sp.build(rng(1000 + si * 31 + v), 0, v) : null;
+      kinds.push({ key: sp.key, layer: sp.layer, near: [{ geo: near.geo, mat: mats[sp.layer] }], mid: mid ? [{ geo: mid.geo, mat: mats[sp.layer] }] : null, crown: near.crown, ch: newCh(), total: 0 });
     }
   });
-  const byKey = {}; kinds.forEach((k, i) => { (byKey[k.sp.key] = byKey[k.sp.key] || []).push(i); });
+  // 樹木：每種 4 種外觀，近看 120 面版、遠處 60 面版；樹幹和葉片卡各一個網格
+  const T = PK.trees;
+  T.SPECIES.forEach((sp, si) => {
+    const M = T.mats(si);
+    for (let v = 0; v < T.VARIANTS; v++){
+      const a = T.bake(si, v, T.NEAR), b = T.bake(si, v, T.MID);
+      const parts = x => [{ geo: x.bark, mat: M.bark }, { geo: x.leaf, mat: M.leaf, depth: M.leafD }];
+      kinds.push({ key: sp.id, layer: T.LAYER[sp.id], near: parts(a), mid: parts(b), crown: a.crown, far: T.far(si), ch: newCh(), total: 0, tree: true });
+    }
+  });
+  const byKey = {}; kinds.forEach((k, i) => { (byKey[k.key] = byKey[k.key] || []).push(i); });
   const m4 = new THREE.Matrix4(), mf = new THREE.Matrix4(), pos = new V3(), sc = new V3(), q = new THREE.Quaternion(), e = new THREE.Euler(), cl = new THREE.Color(), fc = new THREE.Color();
   // 種一棵：key 種類、(x,z) 位置、y 高度、s 大小
   function plant(key, x, z, y, s, tilt){
-    const ki = byKey[key][Math.floor(R() * 3)], K = kinds[ki];
+    const ks = byKey[key], ki = ks[Math.floor(R() * ks.length)], K = kinds[ki];
     const ci = clamp(Math.floor((z + HALF) / CS), 0, W.CH - 1) * W.CH + clamp(Math.floor((x + HALF) / CS), 0, W.CH - 1), C = K.ch[ci];
     const ry = R() * 6.283;
     e.set(tilt ? (R() - 0.5) * tilt : 0, ry, tilt ? (R() - 0.5) * tilt : 0, 'YXZ'); q.setFromEuler(e);
     pos.set(x, y, z); sc.set(s * (0.9 + R() * 0.2), s, s * (0.9 + R() * 0.2));
     m4.compose(pos, q, sc); C.m.push(...m4.elements);
     const k = 0.86 + R() * 0.28; cl.setRGB(k * (1 + (R() - 0.5) * 0.1), k, k * (1 + (R() - 0.5) * 0.1)); C.c.push(cl.r, cl.g, cl.b);
-    if (K.near.crown){
-      const cr = K.near.crown; pos.set(x, y + cr.y * s, z); sc.set(cr.r * s, cr.h * s, cr.r * s); mf.compose(pos, q, sc); C.f.push(...mf.elements);
+    if (K.crown){
+      const cr = K.crown; pos.set(x, y + cr.y * s, z); sc.set(cr.r * s, cr.h * s, cr.r * s); mf.compose(pos, q, sc); C.f.push(...mf.elements);
     }
     K.total++;
   }
@@ -233,21 +226,25 @@ function build(W, opt){
       if (I.w.t || I.h < 0.5 || I.zn === 0 || I.sl > 0.8) continue;
       const f = W.forest(x, z);
       let p = 0, key = '';
+      // 樹種分區（照原型的場景）：海邊棕櫚；河邊、湖邊筆筒樹；低地森林是熱帶雨林（吉貝木棉、龍腦香，下層筆筒樹）；
+      // 山坡是侏羅紀叢林（巨杉、智利南洋杉、巨型銀杏、鱗木，下層筆筒樹）；南洋杉散在平原和森林邊緣
+      const jura = I.h > 12 || Math.hypot(x - FM.x, z - FM.z) < FM.r * 1.4;
       if (layer === 'tall'){
         if (I.zn === 1){ p = 0.035; key = 'palm'; }
-        else if (I.zn === 2){ p = 0.11 * f + 0.004; key = pick({ palm: I.h < 8 ? 0.35 : 0.04, treefern: (I.wd < 30 ? 0.45 : 0.15) * (0.3 + f), araucaria: I.h > 10 ? 0.6 : 0.25 }); }
-        else if (I.zn === 3){ p = 0.006; key = 'araucaria'; }
+        else if (I.zn === 2){
+          if (f > 0.25){ p = 0.12 * f * (I.wd < 10 ? 0.5 : 1); key = jura ? pick({ sequoia: 0.25, monkey: 0.25, ginkgo: 0.2, lepido: 0.3 }) : pick({ kapok: 0.35, dipt: 0.65 }); }
+          else { p = 0.01 + 0.04 * f; key = I.h < 3 && I.wd > 10 ? pick({ palm: 0.5, araucaria: 0.5 }) : 'araucaria'; }
+        }
+        else if (I.zn === 3){ p = 0.006; key = pick({ monkey: 0.5, sequoia: 0.5 }); }
       } else if (layer === 'mid'){
-        if (I.zn === 1){ p = 0.006; key = 'cycad'; }
-        else if (I.zn === 2){ p = 0.13 * f + 0.012; key = pick({ cycad: 0.45, broadleaf: 0.55 * f + 0.1 }); }
-        else if (I.zn === 3){ p = 0.004; key = 'cycad'; }
+        if (I.zn === 2){ p = 0.06 * f + (I.wd < 14 ? 0.16 * (1 - I.wd / 14) : 0); key = 'fern'; }
       } else {
         if (I.zn === 2){ p = 0.32 * f + 0.05; key = f > 0.4 || I.wd < 15 ? pick({ bigfern: 0.75, shrub: 0.25 }) : pick({ bigfern: 0.3, shrub: 0.7 }); }
         else if (I.zn === 5 || I.zn === 1){ p = 0.01; key = 'shrub'; }
         else if (I.zn === 3){ p = 0.02; key = pick({ bigfern: 0.5, shrub: 0.5 }); }
         else if (I.zn === 4){ p = 0.006; key = 'shrub'; }
       }
-      if (p > 0 && R() < p) plant(key, x, z, I.h - (layer === 'low' ? 0.05 : 0.15), layer === 'tall' ? 0.8 + R() * 0.45 : layer === 'mid' ? 0.75 + R() * 0.45 : 0.7 + R() * 0.6, layer === 'low' ? 0.2 : 0.05);
+      if (p > 0 && R() < p) plant(key, x, z, I.h - (layer === 'low' ? 0.05 : 0.15), layer === 'tall' ? 0.85 + R() * 0.35 : layer === 'mid' ? 0.85 + R() * 0.3 : 0.7 + R() * 0.6, layer === 'low' ? 0.2 : 0.03);
     }
     // 地面：草叢、苔蘚、落葉
     {
@@ -268,28 +265,30 @@ function build(W, opt){
     }
   }
   // 整理成陣列，建立網格
-  const mk = (geo, mat, n, shadow) => {
+  const mk = (geo, mat, n, shadow, depth) => {
     const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, n) * 3), 3);
-    m.count = 0; m.frustumCulled = false; m.castShadow = !!shadow; m.receiveShadow = true;
+    m.count = 0; m.visible = false; m.frustumCulled = false; m.castShadow = !!shadow; m.receiveShadow = true;
+    if (depth) m.customDepthMaterial = depth;
     group.add(m); return m;
   };
+  const mkAll = (parts, n, shadow) => parts.map(pt => mk(pt.geo, pt.mat, n, shadow, pt.depth));
   let farTotal = 0, total = 0;
   for (const K of kinds){
     K.ch = K.ch.map(c => ({ m: new Float32Array(c.m), f: new Float32Array(c.f), c: new Float32Array(c.c), n: c.c.length / 3 }));
     total += K.total;
     if (!K.total) continue;
     const sh = K.layer === 'tall' || K.layer === 'mid' || K.layer === 'low';
-    K.nearM = mk(K.near.geo, mats[K.layer], K.total, sh);
-    if (K.mid) K.midM = mk(K.mid.geo, mats[K.layer], K.total, sh && K.layer !== 'low');
-    if (K.near.crown) farTotal += K.total;
+    K.nearM = mkAll(K.near, K.total, sh);
+    if (K.mid) K.midM = mkAll(K.mid, K.total, sh && K.layer !== 'low');
+    if (K.crown) farTotal += K.total;
   }
   const farGeo = new THREE.IcosahedronGeometry(1, 0);
   const far = mk(farGeo, farMat, farTotal, true);
   // 遠處剪影的顏色（每種植物的樹冠色 × 每棵的深淺）
   for (const K of kinds){
-    if (!K.near.crown) continue;
-    fc.set(K.sp.far);
+    if (!K.crown) continue;
+    fc.set(K.far || SPECIES.find(sp => sp.key === K.key).far);
     for (const C of K.ch){ const c = C.c, fcol = new Float32Array(c.length); for (let i = 0; i < c.length; i += 3){ fcol[i] = fc.r * c[i]; fcol[i + 1] = fc.g * c[i + 1]; fcol[i + 2] = fc.b * c[i + 2]; } C.fc = fcol; }
   }
 
@@ -320,24 +319,26 @@ function build(W, opt){
       for (let i = 0; i < NCH; i++){
         const C = K.ch[i]; if (!C.n) continue;
         const L = lod[i], n = Math.ceil(C.n * cut);
-        if (K.layer === 'ground'){ if (L === 3){ K.nearM.instanceMatrix.array.set(C.m.subarray(0, n * 16), nn * 16); K.nearM.instanceColor.array.set(C.c.subarray(0, n * 3), nn * 3); nn += n; } continue; }
-        if (L >= 2){ K.nearM.instanceMatrix.array.set(C.m.subarray(0, n * 16), nn * 16); K.nearM.instanceColor.array.set(C.c.subarray(0, n * 3), nn * 3); nn += n; }
-        else if (L === 1 && K.midM){ K.midM.instanceMatrix.array.set(C.m.subarray(0, n * 16), nm * 16); K.midM.instanceColor.array.set(C.c.subarray(0, n * 3), nm * 3); nm += n; }
-        else if (L === 0 && K.near.crown){ far.instanceMatrix.array.set(C.f.subarray(0, n * 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(0, n * 3), nf * 3); nf += n; }
+        const put = (ms, o) => { for (const m of ms){ m.instanceMatrix.array.set(C.m.subarray(0, n * 16), o * 16); m.instanceColor.array.set(C.c.subarray(0, n * 3), o * 3); } };
+        if (K.layer === 'ground'){ if (L === 3){ put(K.nearM, nn); nn += n; } continue; }
+        if (L >= 2){ put(K.nearM, nn); nn += n; }
+        else if (L === 1 && K.midM){ put(K.midM, nm); nm += n; }
+        else if (L === 0 && K.crown){ far.instanceMatrix.array.set(C.f.subarray(0, n * 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(0, n * 3), nf * 3); nf += n; }
       }
-      const up = (m, n) => { if (!m) return; m.count = n; m.instanceMatrix.updateRange.count = n * 16; m.instanceColor.updateRange.count = n * 3; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; };
+      const up = (ms, n) => { if (!ms) return; for (const m of ms){ m.count = n; m.visible = n > 0; m.instanceMatrix.updateRange.count = n * 16; m.instanceColor.updateRange.count = n * 3; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; } };
       up(K.nearM, nn); up(K.midM, nm);
     }
-    far.count = nf; far.instanceMatrix.updateRange.count = nf * 16; far.instanceColor.updateRange.count = nf * 3; far.instanceMatrix.needsUpdate = true; far.instanceColor.needsUpdate = true;
+    far.count = nf; far.visible = nf > 0; far.instanceMatrix.updateRange.count = nf * 16; far.instanceColor.updateRange.count = nf * 3; far.instanceMatrix.needsUpdate = true; far.instanceColor.needsUpdate = true;
     return true;
   }
   function setEco(v){
     eco = !!v;
-    for (const K of kinds) if (K.layer === 'low' && K.nearM) K.nearM.castShadow = !eco;
+    for (const K of kinds) if (K.layer === 'low' && K.nearM) K.nearM.forEach(m => { m.castShadow = !eco; });
   }
   setEco(eco);
   function dispose(){
-    for (const K of kinds){ K.near.geo.dispose(); if (K.mid) K.mid.geo.dispose(); }
+    // 樹木的網格和材質是 PK.trees 共用的快取，不在這裡丟掉
+    for (const K of kinds){ if (K.tree) continue; K.near.forEach(pt => pt.geo.dispose()); if (K.mid) K.mid.forEach(pt => pt.geo.dispose()); }
     farGeo.dispose(); farMat.dispose(); for (const k in mats) mats[k].dispose();
     group.children.forEach(m => { if (m.dispose) m.dispose(); });
   }
