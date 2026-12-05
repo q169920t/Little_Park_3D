@@ -313,8 +313,14 @@ function menuHtml(){
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
+    (PK.isDev ? mi('perf', '📊', '面數報告（測試）') : '') +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
     '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
+}
+// 面數報告（只在測試網址）：現在這個畫面的三角形與繪製次數，分類列出，含影子重畫那一格
+function perfCard(){
+  const r = PK.perf.measure(renderer, scene, camera, SET.gfx);
+  openModal(`<h2>面數報告</h2>${PK.perf.html(r)}<div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => { c.querySelector('[data-a="x"]').onclick = closeModal; });
 }
 function drawMenu(){ if (!mainMenu.hidden) mainMenu.innerHTML = menuHtml(); }
 function openMenu(){
@@ -333,6 +339,7 @@ mainMenu.addEventListener('click', e => {
   if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
   closeMenu();
   if (k === 'time') openTimeBar();
+  else if (k === 'perf') perfCard();
   else if (k === 'bk') backupCard();
   else if (k === 'name') renameCard();
   else if (k === 'out') logoutCard();
@@ -1144,6 +1151,8 @@ function frame(now){
 
 /* ================= 開始 ================= */
 applyGfx();
+// 只有測試網址才有「面數報告」和面數超標警告：GitHub Pages 版看打包時寫入的 PK_CFG.env，舊網址（Apps Script）問後端是不是 /dev
+(window.PK_CFG ? Promise.resolve(PK_CFG.env === 'test') : gs('apiIsDev')).then(v => PK.perf.flush(v)).catch(() => PK.perf.flush(false));
 renderTabs(); placeHome();
 window.addEventListener('resize', placeHome);
 $id('fps').hidden = !SET.fps;
@@ -1152,7 +1161,7 @@ S = newPark(); S.seed = 20261107; S.time = 600;
 { const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>

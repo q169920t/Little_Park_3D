@@ -10,7 +10,7 @@
 
 ## 檔案
 - `程式碼.js`：後端（玩家登入、邀請碼、管理員後台、存讀檔到雲端硬碟「小園長存檔」、每日備份 30 天、被換掉的進度 5 份、裝置接手）。
-- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Trees.html`（樹木：使用者提供的熱帶與侏羅紀樹種原型）、`Plants.html`（把樹木和低矮植物種到島上）、`Sky.html`（時間、光影、天空）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
+- `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Trees.html`（樹木：使用者提供的熱帶與侏羅紀樹種原型）、`Plants.html`（把樹木和低矮植物種到島上）、`Sky.html`（時間、光影、天空）、`Perf.html`（面數與繪製次數量測，☰ 選單「面數報告」和 `tools/measure.mjs` 共用）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
 - 各檔案共用全域物件 `window.PK`（`PK.island`、`PK.trees`、`PK.plants`、`PK.sky`、`PK.util`、`PK.wind`）。
 - `Trees.html` 前半段是從原型（https://claude.ai/artifact/WmxzSMPF2BuYaVvZDMb3sb ，「小市長 熱帶與侏羅紀樹種」）直接搬來的程式，只改了 three.js r128 → r158 的顏色寫法；要改樹的外觀時優先改原型那邊的參數，後半段是小園長加的「烘成遊戲網格」。
 - `程式碼.js` 的 `doPost` 是 GitHub Pages 版呼叫後端的對外窗口，只開放白名單 `API_` 裡的函式。**新增給前端用的 `api…` 函式時，要同時加進 `API_`**，否則 GitHub Pages 版會收到 `NOAPI`。
@@ -18,6 +18,7 @@
 - `tools/build.mjs`：把 `Index.html` 和各個 .html 接成 GitHub Pages 用的單一 `index.html`，並寫入後端網址（`PK_CFG`）。本機試：`node tools/build.mjs --src . --out _site/test --api <後端 /exec 網址> --env test`。
 - `deploy.json`：GitHub Pages 正式版／測試版要連的後端網址（部署 ID 不是金鑰）。
 - `appsscript.json`：專案設定（台北時區、V8、執行身分我、任何人可存取）。`.clasp.json`：clasp 對應的雲端專案，不要動。
+- `tools/measure.mjs`：自動量測腳本（`node tools/measure.mjs --json 輸出檔 --shots 截圖資料夾`，也可用 `--dir` 量別的版本）；用 `.mjs` 是因為 `.claspignore` 會放行 `.js`，不能放進 Apps Script。
 - `specs/`：規格檔（`.md`）與預覽檔（`.html`），**不上傳到 Apps Script**（`.claspignore` 已排除）。
 - `更新紀錄.md`：每輪「這次改了什麼」的累積紀錄，最新的寫在最上面。
 
@@ -90,7 +91,8 @@
 | 高 | 45 萬 | 250 次 |
 | 省電 | 25 萬 | 180 次 |
 - 鏡頭移動時影子每格重畫，是最重的情況，所以一律用這個情況量。超過上限 80% 算警戒，要先提出減量辦法再往上加東西。
-- 2026-12-04 實測基準（只有地形＋植物）：高畫質鏡頭移動中約 26 萬三角形、約 350 次繪製；**繪製次數已超標，主因是植物**。
+- 2026-12-04 減量前實測（只有地形＋植物，拉近森林）：約 19 萬三角形、約 260 次繪製（超標，主因是植物）；減量後約 19 萬、62 次。詳見 `更新紀錄.md`。
+- 量測以 `PK.budget`（`Island.html`）的數字為準；`PK.perf.measure` 一類一類單獨畫並強制重畫影子，所以數字是影子重畫那一格的實際值。
 
 ### 2. 繪製次數分配（高畫質，含影子；省電照比例縮減）
 | 類別 | 上限 |

@@ -33,7 +33,7 @@ function include_(name) {
 const API_ = {
   apiPlayers, apiInviteOk, apiCreate, apiLogin, apiLoad, apiOpen, apiCheck, apiSave, apiBackup,
   apiListBackups, apiRestore, apiRename, apiAdminStatus, apiAdminSetup, apiAdminLogin, apiAdminData,
-  apiAdminNewInvite, apiAdminDelete
+  apiAdminNewInvite, apiAdminDelete, apiIsDev
 };
 function doPost(e) {
   let out;
@@ -49,6 +49,10 @@ function doPost(e) {
 }
 
 /* ---------- 前端呼叫的 API ---------- */
+// 現在開的是不是測試網址（@HEAD，網址結尾 /dev）。只給前端決定要不要顯示「面數報告」，不碰任何玩家資料。
+function apiIsDev() {
+  return /\/dev$/.test(ScriptApp.getService().getUrl());
+}
 function apiPlayers() {
   return players_().map(brief_);
 }

@@ -35,6 +35,19 @@ function hash(a, b, c){
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 PK.util = { clamp, lerp, smooth, sstep, rng, noise2, fbm, hash };
+/* 效能預算：數字出自 CLAUDE.md「效能規則」。所有物件的距離門檻、面數預算都從這裡讀，不能各自訂。
+   繪製次數分配是高畫質的值，省電照整體上限比例縮減（eco/hi）。 */
+PK.budget = {
+  total: { hi: { tri: 450000, calls: 250 }, eco: { tri: 250000, calls: 180 } },
+  calls: { terrain: 40, plants: 80, dino: 40, building: 50, people: 20, fx: 20 },
+  cats: { terrain: '地形、水、天空', plants: '植物', dino: '恐龍', building: '建築', people: '遊客與交通', fx: '特效與介面' },
+  warnAt: 0.8,   // 超過上限 80% 算警戒
+  // 單件物件面數預算 [近, 中, 遠]
+  unit: { tree: [120, 60, 20], shrub: [40, 15, 0] },
+  // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
+  lod: { hi: { near: 62, mid: 180, ground: 52 }, eco: { near: 40, mid: 115, ground: 35 } },
+  terrainGroup: 4   // 地形每邊幾塊合併成一個網格（影響繪製次數）
+};
 PK.wind = { value: 0 };   // 植物、水面搖動用的時間（主迴圈每幀更新）
 
 const SIZE = 480, CELL = 2.5, N = SIZE / CELL, HALF = SIZE / 2, NV = N + 1, CH = 8, CC = N / CH;
@@ -243,9 +256,10 @@ function build(seed){
     return col;
   }
   const chunks = [];
+  const TG = PK.budget.terrainGroup, SPAN = CC * TG;   // 每個網格涵蓋 TG×TG 塊（植物細節仍以 CH×CH 塊為單位切換，和這裡無關）
   function buildChunk(cx, cz){
     const pos = [], cl = [];
-    const i0 = cx * CC, j0 = cz * CC;
+    const i0 = cx * SPAN, j0 = cz * SPAN;
     const V3 = (i, j) => [-HALF + i * CELL, H[j * NV + i], -HALF + j * CELL];
     const tri = (a, b, c, k, s) => {
       if (a[1] < -9 && b[1] < -9 && c[1] < -9) return;   // 海底深處看不到
@@ -255,7 +269,7 @@ function build(seed){
       pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
       for (let q = 0; q < 3; q++) cl.push(cc.r * j, cc.g * j, cc.b * j);
     };
-    for (let j = j0; j < j0 + CC; j++) for (let i = i0; i < i0 + CC; i++){
+    for (let j = j0; j < j0 + SPAN; j++) for (let i = i0; i < i0 + SPAN; i++){
       const k = j * NV + i, p00 = V3(i, j), p10 = V3(i + 1, j), p01 = V3(i, j + 1), p11 = V3(i + 1, j + 1);
       if ((i + j) & 1){ tri(p00, p01, p10, k, 1); tri(p10, p01, p11, k, 2); }
       else { tri(p00, p01, p11, k, 1); tri(p00, p11, p10, k, 2); }
@@ -266,10 +280,10 @@ function build(seed){
     g.setAttribute('color', new THREE.Float32BufferAttribute(cl, 3));
     g.computeVertexNormals(); g.computeBoundingSphere();
     const m = new THREE.Mesh(g, terrMat);
-    m.castShadow = true; m.receiveShadow = true;
+    m.castShadow = true; m.receiveShadow = true; m.userData.cat = 'terrain';
     return m;
   }
-  for (let cz = 0; cz < CH; cz++) for (let cx = 0; cx < CH; cx++){
+  for (let cz = 0; cz < CH / TG; cz++) for (let cx = 0; cx < CH / TG; cx++){
     const m = buildChunk(cx, cz); chunks.push(m); if (m) group.add(m);
   }
 
@@ -314,7 +328,7 @@ function build(seed){
   const smokeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.3, flatShading: true, roughness: 1 });   // 煙自己帶一點亮度，看起來比較軟，不像石頭
   const smoke = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), smokeMat, SMOKE);
   smoke.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SMOKE * 3), 3);
-  smoke.frustumCulled = false; group.add(smoke);
+  smoke.frustumCulled = false; smoke.userData.cat = 'fx'; group.add(smoke);
   const glow = new THREE.Mesh(new THREE.CircleGeometry(V.cr * 0.55, 8).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#3A2A22', emissive: '#C0602A', emissiveIntensity: 0, flatShading: true }));
   glow.position.set(crater.x, crater.y + 0.4, crater.z); group.add(glow);
   const wdir = { x: Math.cos(ph), z: Math.sin(ph) };
@@ -338,6 +352,7 @@ function build(seed){
   function dispose(){
     group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   }
+  group.userData.cat = 'terrain';
   return {
     seed, R: RAD, SIZE, CELL, N, HALF, CH, CC, H, WT, WL, ZN, WD, group, chunks,
     feat: { M, V, P, L, river: riv, crater },
