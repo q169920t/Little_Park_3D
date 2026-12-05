@@ -276,6 +276,7 @@ function build(W, opt){
   const far = mk(farGeo, farMat, PB.cap.far, false);
 
   /* ---------- 一塊的資料與種植 ---------- */
+  const TREE_KEEP = 0.85, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
   const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0 };
@@ -286,12 +287,20 @@ function build(W, opt){
     return c;
   }
   const seedOf = (c, st) => Math.floor(PK.util.hash(c.i + (W.seed & 0xFFFF) * 131, c.j + (W.seed >>> 16) * 977, st + 7) * 4294967296) >>> 0;
+  // 樹叢地圖：只看位置和 seed 的平滑雜訊，不管哪一塊先算結果都一樣。叢直徑約 40～80 公尺，叢與叢之間留空地，邊緣有疏密變化
+  const CS = (W.seed & 0xFFFF) * 7 + 11, CS2 = (W.seed >>> 16) * 13 + 5, sm = PK.util.smooth, hs_ = PK.util.hash;
+  function vnoise(x, z, sd){ const xi = Math.floor(x), zi = Math.floor(z), u = sm(x - xi), v = sm(z - zi), a = hs_(xi + CS, zi + CS2, sd), b = hs_(xi + 1 + CS, zi + CS2, sd), c = hs_(xi + CS, zi + 1 + CS2, sd), d = hs_(xi + 1 + CS, zi + 1 + CS2, sd); return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; }
+  function clump(x, z){
+    const n = 0.62 * vnoise(x / 85, z / 85, 41) + 0.38 * vnoise(x / 34, z / 34, 43);   // 平均約 0.5
+    const t = PK.util.sstep(0.40, 0.49, n);
+    return CL_GAP + (CL_DENSE - CL_GAP) * t;   // 叢內約 CL_DENSE 倍、空地約 CL_GAP 倍；整體平均約 1
+  }
   // 這一塊 33×33 的高度格點（用和地形一模一樣的公式），和每 5 公尺一格的地帶、水、森林密度
   function* prep(c){
     const hs = new Float32Array(M * M);
     for (let j = 0; j < M; j++){ for (let i = 0; i < M; i++) hs[j * M + i] = W.F(c.x0 + i * CELL, c.z0 + j * CELL); if ((j & 7) === 7) yield; }
     c.hs = hs;
-    const n = DN * DN, D = { wt: new Uint8Array(n), wl: new Float32Array(n), zn: new Uint8Array(n), f: new Float32Array(n), wd: new Float32Array(n), sl: new Float32Array(n), isl: new Uint8Array(n) }, o = {};
+    const n = DN * DN, D = { wt: new Uint8Array(n), wl: new Float32Array(n), zn: new Uint8Array(n), f: new Float32Array(n), wd: new Float32Array(n), sl: new Float32Array(n), isl: new Uint8Array(n), cl: new Float32Array(n) }, o = {};
     const per = CHK / DN;   // 5 公尺
     for (let cj = 0; cj < DN; cj++){
       for (let ci = 0; ci < DN; ci++){
@@ -300,7 +309,7 @@ function build(W, opt){
         const hh = [hs[q0], hs[q0 + 1], hs[q0 + 2], hs[q0 + M], hs[q0 + M + 1], hs[q0 + M + 2], hs[q0 + 2 * M], hs[q0 + 2 * M + 1], hs[q0 + 2 * M + 2]];
         const sl = (Math.max(...hh) - Math.min(...hh)) / (2 * CELL);
         W.info(x, z, h, sl, o);
-        const k = cj * DN + ci; D.wt[k] = o.wt; D.wl[k] = o.wl; D.zn[k] = o.zn; D.f[k] = o.f; D.wd[k] = o.wd; D.sl[k] = sl; D.isl[k] = o.isl ? 1 : 0;
+        const k = cj * DN + ci; D.wt[k] = o.wt; D.wl[k] = o.wl; D.zn[k] = o.zn; D.f[k] = o.f; D.wd[k] = o.wd; D.sl[k] = sl; D.isl[k] = o.isl ? 1 : 0; D.cl[k] = clump(x, z);
       }
       if ((cj & 3) === 3) yield;
     }
@@ -314,10 +323,10 @@ function build(W, opt){
     if (fz > fx) return h00 + (h11 - h01) * fx + (h01 - h00) * fz;
     return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
   }
-  const I = { h: 0, wt: 0, wl: 0, zn: 0, f: 0, wd: 0, sl: 0, isl: 0 };
+  const I = { cl: 1, h: 0, wt: 0, wl: 0, zn: 0, f: 0, wd: 0, sl: 0, isl: 0 };
   function at(c, x, z){
     const D = c.D, ci = clamp(Math.floor((x - c.x0) / 5), 0, DN - 1), cj = clamp(Math.floor((z - c.z0) / 5), 0, DN - 1), k = cj * DN + ci;
-    I.h = hLocal(c, x, z); I.wt = D.wt[k]; I.wl = D.wl[k]; I.zn = D.zn[k]; I.f = D.f[k]; I.wd = D.wd[k]; I.sl = D.sl[k]; I.isl = D.isl[k];
+    I.h = hLocal(c, x, z); I.wt = D.wt[k]; I.wl = D.wl[k]; I.zn = D.zn[k]; I.f = D.f[k]; I.wd = D.wd[k]; I.sl = D.sl[k]; I.isl = D.isl[k]; I.cl = D.cl[k];
     if (I.wt && I.h >= I.wl + 0.02) I.wt = 0;   // 高過水面的地方算陸地（河岸、湖岸精確到 2.5 公尺）
     return I;
   }
@@ -363,6 +372,7 @@ function build(W, opt){
             } else {
               if (zn === 2 || zn === 8 || zn === 9 || zn === 7){ p = (zn === 7 ? 0.04 : 0.06 * f) + (P.wd < 14 ? 0.16 * (1 - P.wd / 14) : 0) + (zn === 9 ? 0.03 : 0); k = 'fern'; }
             }
+            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5);   // 樹成叢；蕨類跟著叢但較不明顯
             if (p > 0 && r() < p) plant(k, x, z, P.h - 0.15, layer === 'tall' ? 0.85 + r() * 0.35 : 0.85 + r() * 0.3, 0.03);
           }
         } else if (stage === 2){
@@ -377,6 +387,7 @@ function build(W, opt){
               else if (zn === 5 || zn === 1){ p = 0.01; k = 'shrub'; }
               else if (zn === 3){ p = 0.02; k = pick({ bigfern: 0.5, shrub: 0.5 }); }
               else if (zn === 4 || zn === 10){ p = 0.006; k = 'shrub'; }
+              p *= Math.pow(P.cl, 0.5);
               if (p > 0 && r() < p) plant(k, x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
             }
           }
@@ -461,7 +472,7 @@ function build(W, opt){
   function rebuild(list){
     let nf = 0;
     const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'];
-    const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground;
+    const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground, nl2 = LD.lowNear * LD.lowNear, ml2 = LD.lowMid * LD.lowMid;
     for (const K of kinds){
       let nn = 0, nm_ = 0;
       const cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage, ground = K.layer === 'ground';
@@ -475,14 +486,14 @@ function build(W, opt){
         }
         if (L === 0 || (L === 1 && !K.midM)) continue;
         // 每一棵自己看離鏡頭多遠決定用哪一級（整塊 80 公尺一起決定會讓鏡頭站的那塊全用最細的）
-        const M = C.m, per = ground ? gr2 : nr2;
+        const M = C.m, tree = !!K.tree, per = ground ? gr2 : tree ? nr2 : nl2, mid2 = tree ? md2 : ml2;
         for (let q = 0; q < C.n; q++){
           if (cut < 1 && (q * 7) % 20 >= 11) continue;
           const dx = M[q * 16 + 12] - cp.x, dz = M[q * 16 + 14] - cp.z, dh = Math.max(0, cp.y - M[q * 16 + 13]), d2 = dx * dx + dz * dz + dh * dh;   // 用這棵樹自己的高度算離鏡頭多遠（山頂不會一律當成很遠）
           let ms, o;
           if (d2 < per){ ms = K.nearM; o = nn; }
           else if (ground) continue;
-          else if (d2 < md2 && K.midM && !(eco && K.crowns)){ ms = K.midM; o = nm_; }
+          else if (d2 < mid2 && K.midM && !(eco && K.crowns)){ ms = K.midM; o = nm_; }
           else if (K.crowns){ if (nf < PB.cap.far){ far.instanceMatrix.array.set(C.f.subarray(q * 16, q * 16 + 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(q * 3, q * 3 + 3), nf * 3); nf++; } continue; }
           else if (K.midM){ ms = K.midM; o = nm_; }
           else continue;

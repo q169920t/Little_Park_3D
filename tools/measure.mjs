@@ -48,7 +48,7 @@ for (const gfx of ['hi', 'eco']){
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
   const pg = await ctx.newPage();
   pg.on('pageerror', e => console.error('頁面錯誤：', e.message));
-  pg.on('console', m => { if (m.type() === 'error' || (m.type() === 'warning' && /面數超標|THREE|地形/.test(m.text()))) console.error('主控台：', m.text().slice(0, 300)); });
+  pg.on('console', m => { if (m.type() === 'error' || (m.type() === 'warning' && /面數超標|THREE|地形|植物/.test(m.text()))) console.error('主控台：', m.text().slice(0, 300)); });
   await pg.addInitScript(g => localStorage.setItem('little-park-settings', JSON.stringify({ gfx: g, fps: false })), gfx);
   await pg.goto(url);
   await pg.waitForFunction(() => window.__park && window.__park.W, null, { timeout: 120000 });
