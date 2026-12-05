@@ -1,8 +1,16 @@
 <script>
-/* 小園長：島嶼（第 1 階段）— 地形、海、河、湖、火山煙
-   1 單位 = 1 公尺。整座島由 seed 決定：同一個 seed 永遠長一樣，存檔不存地形本身。
-   地形是每 2.5 公尺一個高度點的格子（H），切成 8×8 塊網格；第 2 階段整地時只要改 H 再重畫那幾塊。
-   ⚠️ 家人開始玩之後，這裡的生成方式就要「凍結」：要改的話，舊玩家的島必須保持原樣。 */
+/* 小園長：大島嶼（面積約 50 倍）— 地形、海、河、湖、濕地、火山煙
+   1 單位 = 1 公尺。世界 5120×5120 公尺，整座島由 seed 決定：同一個 seed 永遠長一樣，存檔不存地形本身。
+
+   【兩層資料】
+   1. 粗略全島圖（10 公尺一格，513×513 個點）：開啟時算一次。內容：基本高度 CH、離岸值 CL、河道的距離／水面高度／寬度（RD、RLV、RW、RWH）。
+      地標（山脈、火山、台地、濕地、草原、平原、湖、河、小島、海灣）都是先「排位置」，再由位置算高度。
+   2. 精細資料（2.5 公尺一格）：不存整張圖，而是一個「只看位置和 seed 的公式」F(x,z)（粗略圖內插＋細部雜訊＋刻河道）。
+      地形網格一塊 32×32 格，用到才算（分幾次、每格畫面只花幾毫秒）。因為是公式，不管哪一塊先算、什麼時候算，結果都一樣；
+      hAt 也直接用同一個公式，所以查詢到還沒畫出來的地方也馬上有答案，而且和畫出來的地形完全一致。
+   【分層】5 層：2.5／5／10／20／40 公尺一格，四分樹（細的還沒算好就先顯示粗的，不會有洞）；交界用「裙邊」遮縫。
+   【第 2 階段整地】玩家改過的高度以 80×80 公尺（最細一層的一塊）為單位，加在 F 後面（EDITS，目前是空的）；存檔只要記改過的那幾塊。
+   ⚠️ 家人開始玩之後，這裡的生成方式就要「凍結」：要改的話，舊玩家的島必須保持原樣（存檔記生成版本號，舊島用舊算法）。 */
 (() => {
 'use strict';
 const PK = window.PK = window.PK || {};
@@ -46,11 +54,21 @@ PK.budget = {
   unit: { tree: [120, 60, 20], shrub: [40, 15, 0] },
   // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
   lod: { hi: { near: 62, mid: 180, ground: 52 }, eco: { near: 40, mid: 115, ground: 35 } },
-  terrainGroup: 4   // 地形每邊幾塊合併成一個網格（影響繪製次數）
+  // 大島地形（第 1 批）：5 層（2.5／5／10／20／40 公尺一格），離鏡頭「實際位置」多遠換成下一層較粗的；全部從這裡讀
+  terrain: {
+    world: 5120,                 // 世界邊長（公尺）
+    cell0: 2.5, tile: 32,        // 最細一格 2.5 公尺；一塊 32×32 格（最細層一塊 80 公尺）
+    ring: { hi: [160, 320, 640, 1280], eco: [100, 200, 400, 800] },   // 第 n 層用到離鏡頭多遠（超過就換第 n+1 層）
+    sliceMs: { hi: 4, eco: 4 },  // 每格畫面最多花多少毫秒補地形塊（電腦量時約 2 毫秒）
+    cache: 170,                  // 最多留幾塊算好的地形（太久沒用的丟掉，再用到會重算，結果一樣）
+    slots: 40,                   // 每層同時畫最多幾塊
+    shadowDist: 380              // 鏡頭距離超過這個就關掉影子
+  }
 };
 PK.wind = { value: 0 };   // 植物、水面搖動用的時間（主迴圈每幀更新）
 
-const SIZE = 480, CELL = 2.5, N = SIZE / CELL, HALF = SIZE / 2, NV = N + 1, CH = 8, CC = N / CH;
+const TB = PK.budget.terrain;
+const WS = TB.world, HALF = WS / 2, CELL = TB.cell0, NT = TB.tile, CS = 10, CN = WS / CS, CNV = CN + 1, NLV = 5;
 const C = hex => new THREE.Color(hex);
 const PAL = {
   sand: C('#D8C79C'), sand2: C('#CDBB8D'), wet: C('#B9A57A'),
@@ -58,176 +76,322 @@ const PAL = {
   grass: C('#8A9B62'), grass2: C('#7C8F55'), grass3: C('#9AA86E'), floor: C('#416B45'), floor2: C('#35593A'), jungle: C('#2A4F37'),
   dirt: C('#A58C68'), lime: C('#D1C4A5'), rock: C('#8C877A'), rock2: C('#A0988A'),
   volc: C('#4A4440'), volc2: C('#5C534B'), ash: C('#6E665E'), crater: C('#3A3431'),
-  bed: C('#7D6A50'), mud: C('#8F7A5A'), bank: C('#6F8450')
+  bed: C('#7D6A50'), mud: C('#8F7A5A'), bank: C('#6F8450'),
+  prairie: C('#A9B26C'), prairie2: C('#B7BC78'), scrub: C('#9E9A62'), scrub2: C('#8C8A58'),
+  marsh: C('#6B7A4A'), marsh2: C('#58693F'), marshMud: C('#7A6A48'),
+  canyon: C('#A8744F'), canyon2: C('#8A5E44'), cliff: C('#7F7B70'), deadv: C('#6A5E54'), deadv2: C('#7C6F63'),
+  riverFar: C('#4A8A7E')
 };
 
-// 水面：只在顯示卡上起伏（uAmp 是起伏高度）
-function waterMat(color, opacity, amp){
-  const m = new THREE.MeshStandardMaterial({ color, transparent: true, opacity, roughness: 0.32, metalness: 0.05, flatShading: true });
+// 水面：只在顯示卡上起伏（uAmp 是起伏高度）。waves＝true 的海面用世界座標算波浪，離中心越遠起伏越小（和外圍的平面接得起來）
+function waterMat(color, opacity, amp, o){
+  o = o || {};
+  const m = new THREE.MeshStandardMaterial({ color, transparent: true, opacity, roughness: 0.32, metalness: 0.05, flatShading: true, vertexColors: !!o.vc, depthWrite: !o.noDepth });
   m.onBeforeCompile = sh => {
     sh.uniforms.uTime = PK.wind; sh.uniforms.uAmp = { value: amp };
     sh.vertexShader = 'uniform float uTime;\nuniform float uAmp;\n' + sh.vertexShader.replace('#include <begin_vertex>',
       `#include <begin_vertex>
-       transformed.y += (sin(transformed.x * 0.045 + uTime * 0.7) + cos(transformed.z * 0.052 - uTime * 0.55) * 0.8 + sin((transformed.x + transformed.z) * 0.11 + uTime * 1.3) * 0.3) * uAmp;`);
+       vec4 wq = modelMatrix * vec4(transformed, 1.0);
+       float fall = ${o.sea ? '1.0 - smoothstep(520.0, 700.0, length(transformed.xz))' : '1.0'};
+       transformed.y += (sin(wq.x * 0.045 + uTime * 0.7) + cos(wq.z * 0.052 - uTime * 0.55) * 0.8 + sin((wq.x + wq.z) * 0.11 + uTime * 1.3) * 0.3) * uAmp * fall;`);
+    if (o.fade) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
+       gl_FragColor.a *= 1.0 - smoothstep(${o.fade[0].toFixed(1)}, ${o.fade[1].toFixed(1)}, length(vViewPosition));`);
   };
   return m;
 }
 
 function build(seed){
-  const R = rng(seed ^ 0x15A7D), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B), nD = noise2(seed ^ 0x7F4A), nE = noise2(seed ^ 0x3C6E);
-  const RAD = 182 + R() * 10, ph = R() * 6.283, off = [R() * 50, R() * 50];
-  const shore = a => RAD * (0.86 + 0.1 * nA(Math.cos(a) * 1.4 + 5, Math.sin(a) * 1.4 + 5) + 0.04 * Math.sin(a * 3 + ph));
+  const tStart = performance.now();
+  const R = rng(seed ^ 0x15A7D), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B), nD = noise2(seed ^ 0x7F4A), nE = noise2(seed ^ 0x3C6E), nF = noise2(seed ^ 0x6A3B);
+  const angD = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
   const pol = (a, r) => ({ x: Math.cos(a) * r, z: Math.sin(a) * r });
-  // 地標的位置：山和火山大約在島的兩端，平原（之後放建築）和湖分在另外兩側
-  const aM = R() * 6.283, side = R() < 0.5 ? 1 : -1;
-  const M = Object.assign(pol(aM, RAD * 0.55), { h: 52 + R() * 10, r: 56 });
-  const V = Object.assign(pol(aM + Math.PI + (R() - 0.5) * 0.8, RAD * 0.55), { h: 40 + R() * 8, r: 54, cr: 9 });
-  const P = Object.assign(pol(aM + side * Math.PI / 2 + (R() - 0.5) * 0.3, RAD * 0.24), { h: 3.6, r0: 58, r1: 84 });
-  P.a = Math.atan2(P.z, P.x);
-  const L = Object.assign(pol(aM - side * Math.PI / 2 + (R() - 0.5) * 0.4, RAD * 0.34), { lv: 2.6, r: 22 + R() * 6 });
-  const lakeR = a => L.r * (0.85 + 0.25 * nC(Math.cos(a) * 1.3 + 20, Math.sin(a) * 1.3 + 20));
+  const ph = R() * 6.283, off0 = R() * 50, off1 = R() * 50;
 
-  // 基本高度（還沒挖河）
-  function H0(x, z){
-    const d = Math.hypot(x, z), a = Math.atan2(z, x), r = shore(a), t = d / r;
-    let h = t < 1 ? 0.9 + 5.5 * sstep(0, 0.32, 1 - t) : 0.9 - (t - 1) * r * 0.35;
-    h = Math.max(h, -9.5);
-    const inl = sstep(0.02, 0.3, 1 - t), hl = fbm(nB, x * 0.011 + off[0], z * 0.011 + off[1], 3);
-    h += inl * (3 + 7 * Math.max(0, hl) + 2 * hl);
-    const dm = Math.hypot(x - M.x, z - M.z);
-    if (dm < M.r){ const k = 1 - dm / M.r, rid = 1 - Math.abs(nC(x * 0.045, z * 0.045)), rid2 = 1 - Math.abs(nE(x * 0.11 + 4, z * 0.11 + 4)); h += M.h * Math.pow(k, 1.5) * (0.8 + 0.35 * rid) + k * k * 10 * rid * rid + k * 4 * rid2 * rid2; }
-    const dv = Math.hypot(x - V.x, z - V.z);
-    if (dv < V.r){ const k = 1 - dv / V.r; h += V.h * Math.pow(k, 1.35) + nE(x * 0.08, z * 0.08) * 2.5 * k + (1 - Math.abs(nC(x * 0.16 + 9, z * 0.16 + 9))) * 2.2 * k; if (dv < V.cr) h -= (1 - dv / V.cr) * 9; }
-    const wP = 1 - sstep(P.r0, P.r1, Math.hypot(x - P.x, z - P.z));
-    if (wP > 0) h = lerp(h, P.h + 0.2 * nE(x * 0.05, z * 0.05), wP);
-    const dl = Math.hypot(x - L.x, z - L.z);
-    if (dl < L.r * 2.6){
-      const lr = lakeR(Math.atan2(z - L.z, x - L.x));
-      h = lerp(h, L.lv + 1.1, 1 - sstep(lr, lr + 22, dl));
-      if (dl < lr) h = L.lv - 0.3 - 2.4 * (1 - (dl / lr) * (dl / lr));
+  /* ---------- 1. 島的輪廓：主島、海灣、半島、海崖、近岸小島 ---------- */
+  const RM = 1250 + R() * 200;
+  const bays = [], pens = [], cliffs = [];
+  { const a0 = R() * 6.283;
+    for (let i = 0; i < 3; i++) bays.push({ a: a0 + i * 2.1 + (R() - 0.5) * 0.7, depth: 0.2 + R() * 0.12, w: 0.2 + R() * 0.1 });
+    for (let i = 0; i < 2; i++) pens.push({ a: a0 + 1.0 + i * 3.1 + (R() - 0.5) * 0.5, bulge: 0.14 + R() * 0.1, w: 0.2 });
+    for (let i = 0; i < 2; i++) cliffs.push({ a: a0 + 0.55 + i * 3.3 + (R() - 0.5) * 0.4, w: 0.32 });
+  }
+  const shoreR = a => {
+    let r = RM * (0.9 + 0.13 * nA(Math.cos(a) * 1.3 + 5, Math.sin(a) * 1.3 + 5) + 0.04 * Math.sin(a * 3 + ph));
+    for (const b of bays){ const d = angD(a, b.a) / b.w; if (d > -3 && d < 3) r *= 1 - b.depth * Math.exp(-d * d); }
+    for (const p of pens){ const d = angD(a, p.a) / p.w; if (d > -3 && d < 3) r *= 1 + p.bulge * Math.exp(-d * d); }
+    return r;
+  };
+  const islets = [];
+  { const ni = 2 + Math.floor(R() * 3), used = [];
+    for (let i = 0; i < ni; i++){
+      let a = 0;
+      for (let t = 0; t < 40; t++){ a = R() * 6.283; if (used.every(u => Math.abs(angD(a, u)) > 0.9)) break; }
+      used.push(a);
+      const r = 60 + R() * 150, gap = 200 + R() * 600, rad = Math.min(shoreR(a) + gap + r, 2200 - r);
+      islets.push(Object.assign(pol(a, rad), { r, rock: i % 2 === 0, k: R() * 40 }));
     }
+    islets.sort((p, q) => Number(p.rock) - Number(q.rock));
+  }
+  // 潟湖：其中一個海灣外面圍一圈沙洲（留一個缺口讓海水進出）
+  const lag = (() => { const b = bays[1], sr = shoreR(b.a) * (1 - b.depth * 0.6); return Object.assign(pol(b.a, sr + 40), { r: 150 }); })();
+  let _isl = null;
+  // 離岸值：>0 是陸地（越大越內陸）、<0 是海
+  function landV(x, z){
+    const d = Math.hypot(x, z);
+    let lv = 1 - d / shoreR(Math.atan2(z, x));
+    _isl = null;
+    for (const s of islets){
+      const dx = x - s.x, dz = z - s.z;
+      if (dx > s.r * 1.6 || dx < -s.r * 1.6 || dz > s.r * 1.6 || dz < -s.r * 1.6) continue;
+      const l = 1 - Math.hypot(dx, dz) / (s.r * (1 + 0.28 * nC(dx * 0.012 + s.k, dz * 0.012 + s.k)));
+      if (l > lv){ lv = l; _isl = s; }
+    }
+    return lv;
+  }
+  const ell = (f, x, z) => { const dx = x - f.x, dz = z - f.z, u = (dx * f.c + dz * f.s) / f.a, v = (-dx * f.s + dz * f.c) / f.b; return Math.hypot(u, v); };
+  const mkEll = (p, a, b) => { const ang = R() * 3.14; return Object.assign(p, { a, b, c: Math.cos(ang), s: Math.sin(ang) }); };
+
+  /* ---------- 2. 地標排位（先排位置，再算高度）：一個一個放，彼此要離開，放不下就換位置 ---------- */
+  const placed = [];
+  function place(r, f0, f1, ok){
+    let best = null, bs = -1e9;
+    for (let t = 0; t < 600; t++){
+      const a = R() * 6.283, d = (f0 + (f1 - f0) * R()) * RM, p = pol(a, d);
+      if (landV(p.x, p.z) < 0.18) continue;
+      let good = true; for (let q = 0; q < 8; q++){ const e = pol(q * 0.785, r * 0.8); if (landV(p.x + e.x, p.z + e.z) < 0.1){ good = false; break; } }
+      if (!good) continue;
+      const sp = t < 300 ? 1 : t < 450 ? 0.7 : 0.45;
+      let gap = 1e9; for (const o of placed) gap = Math.min(gap, Math.hypot(p.x - o.x, p.z - o.z) - o.r - r);
+      if (ok && !ok(p)) continue;
+      if (gap > 30 * sp){ placed.push({ x: p.x, z: p.z, r }); return p; }
+      if (gap > bs){ bs = gap; best = p; }
+    }
+    best = best || pol(0, 300); placed.push({ x: best.x, z: best.z, r }); return best;
+  }
+  // 山脈：一條稜線、5 座山峰（最高約 200 公尺）
+  const ridge = (() => {
+    const c = place(400, 0.1, 0.5), dir = R() * 3.14, top = 185 + R() * 30, pts = [];
+    for (let i = -2; i <= 2; i++){
+      const sx = Math.cos(dir) * i * 170 + (R() - 0.5) * 60, sz = Math.sin(dir) * i * 170 + (R() - 0.5) * 60;
+      pts.push({ x: c.x + sx, z: c.z + sz, h: top * (i === 0 ? 1 : 0.6 + R() * 0.3) });
+    }
+    return { x: c.x, z: c.z, r: 520, W: 340, pts, top };
+  })();
+  const V = Object.assign(place(400, 0.35, 0.7), { r: 380, h: 135 + R() * 20, cr: 45 });          // 活火山
+  const D = Object.assign(place(300, 0.35, 0.7), { r: 300, h: 105 + R() * 20, cr: 70 });          // 死火山（火山口積水）
+  const T = mkEll(Object.assign(place(300, 0.3, 0.65), {}), 280, 200); T.top = 62 + R() * 12;     // 台地
+  const S = mkEll(Object.assign(place(260, 0.65, 0.9, p => landV(p.x, p.z) < 0.4), {}), 280, 190); // 濕地（靠海）
+  const G = mkEll(Object.assign(place(430, 0.25, 0.7), {}), 430, 300);                             // 草原
+  D.rim = D.h * Math.pow(1 - D.cr / D.r, 1.35); D.floor = D.rim - 30; D.lv = D.rim - 20;
+  D.lr = D.cr * Math.cbrt((D.lv - D.floor) / (0.9 * (D.rim - D.floor)));
+  // 高度（第一次先不含湖與平原：量出這些地方原本多高，才好決定湖面、平地的高度）
+  function macro(x, z, base, pre){
+    const lv = pre === undefined ? landV(x, z) : pre, isl = _isl;
+    if (lv < -0.3) return -9.5;
+    let h = lv > 0 ? 1 + 4 * sstep(0, 0.16, lv) : Math.max(-9.5, 1 + lv * 60);
+    if (!isl && lv > -0.08 && lv < 0.2){   // 海崖
+      for (const c of cliffs){ const d = angD(Math.atan2(z, x), c.a) / c.w; if (d > -2.5 && d < 2.5){ const cw = Math.exp(-d * d); h += lv > 0 ? cw * 18 * sstep(0, 0.012, lv) : -cw * 7 * sstep(0, 0.012, -lv); } }
+    }
+    if (isl){ if (isl.rock && lv > 0) h += 14 * sstep(0.1, 0.3, lv) * (0.8 + 0.4 * nE(x * 0.03, z * 0.03)); }
+    else if (lv > 0.02){
+      const inl = sstep(0.02, 0.3, lv), hl = fbm(nB, x * 0.004 + off0, z * 0.004 + off1, 3);
+      h += inl * (3 + 12 * Math.max(0, hl) + 3 * hl);
+      // 山脈：沿著稜線的一條山，稜線上每座峰高度不同、峰與峰之間有鞍部
+      if (Math.abs(x - ridge.x) < ridge.r + 100 && Math.abs(z - ridge.z) < ridge.r + 100){
+        let bd = 1e9, bh = 0; const P = ridge.pts;
+        for (let i = 0; i < 4; i++){
+          const a = P[i], b = P[i + 1], vx = b.x - a.x, vz = b.z - a.z, t = clamp(((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz), 0, 1);
+          const d = Math.hypot(x - a.x - vx * t, z - a.z - vz * t);
+          if (d < bd){ bd = d; bh = lerp(a.h, b.h, t) * (1 - 0.2 * Math.sin(Math.PI * t)); }
+        }
+        const k = 1 - bd / ridge.W;
+        if (k > 0){ const rid = 1 - Math.abs(nC(x * 0.012, z * 0.012)), rid2 = 1 - Math.abs(nE(x * 0.035 + 4, z * 0.035 + 4)); h += bh * Math.pow(k, 1.45) * (0.82 + 0.3 * rid) + k * k * 14 * rid * rid + k * 6 * rid2 * rid2; }
+      }
+      const dv = Math.hypot(x - V.x, z - V.z);
+      if (dv < V.r){ const k = 1 - dv / V.r; h += V.h * Math.pow(k, 1.35) + nE(x * 0.03, z * 0.03) * 8 * k + (1 - Math.abs(nC(x * 0.06 + 9, z * 0.06 + 9))) * 5 * k; if (dv < V.cr) h -= (1 - dv / V.cr) * 32; }
+      const dd = Math.hypot(x - D.x, z - D.z);
+      if (dd < D.r){
+        const k = 1 - dd / D.r; h += D.h * Math.pow(k, 1.35) + nE(x * 0.03 + 5, z * 0.03) * 6 * k;
+        if (dd < D.cr){ const r0 = dd / D.cr; h = D.floor + 0.9 * (D.rim - D.floor) * r0 * r0 * r0; }   // 火山口：碗形，之後積水變成湖
+      }
+      const tt = ell(T, x, z);
+      if (tt < 1.15){ const w = 1 - sstep(0.84, 0.97, tt); h = lerp(h, T.top + 1.5 * nE(x * 0.02, z * 0.02), w); }
+      const gg = ell(G, x, z);
+      if (gg < 1.1 && h < 30){ const w = 1 - sstep(0.65, 1.0, gg); h = lerp(h, 3 + 2.5 * nB(x * 0.01 + 3, z * 0.01) + 1.2 * nE(x * 0.03, z * 0.03), 0.8 * w); }
+      const ss = ell(S, x, z);
+      if (ss < 1.1){ const w = 1 - sstep(0.6, 0.95, ss); h = lerp(h, 0.7, w); }
+      if (!base){
+        for (const p of plains){ const d = Math.hypot(x - p.x, z - p.z); if (d < p.r1) h = lerp(h, p.h + 0.15 * nE(x * 0.05, z * 0.05), 1 - sstep(p.r0, p.r1, d)); }
+        for (const l of lakes){
+          const dl = Math.hypot(x - l.x, z - l.z); if (dl > l.r * 2.6) continue;
+          const lr = l.rf(Math.atan2(z - l.z, x - l.x));
+          h = lerp(h, l.lv + 1.1, 1 - sstep(lr, lr + 25, dl));
+          if (dl < lr) h = l.lv - 0.4 - 2.6 * (1 - (dl / lr) * (dl / lr));
+        }
+      }
+    }
+    // 潟湖：裡面淺淺的，外圈一道沙洲（朝外海那一側有缺口）
+    { const dx = x - lag.x, dz = z - lag.z, d = Math.hypot(dx, dz);
+      if (d < lag.r + 30){
+        if (h < 0.4) h = lerp(h, -1.0, 1 - sstep(lag.r - 40, lag.r - 8, d));
+        const gap = Math.abs(angD(Math.atan2(dz, dx), Math.atan2(lag.z, lag.x))) < 0.5;
+        if (!gap && Math.abs(d - lag.r) < 14) h = Math.max(h, 0.9 * (1 - Math.pow((d - lag.r) / 14, 2)) + 0.05);
+      } }
     return h;
   }
+  // 平原 3～5 塊（至少 190 公尺寬、整平）、湖 2～4 個：平整處才放
+  const plains = [], lakes = [];
+  const flat = (x, z, r) => { let lo = 1e9, hi = -1e9; for (let q = 0; q < 5; q++){ const e = q ? pol(q * 1.57, r) : { x: 0, z: 0 }; const v = macro(x + e.x, z + e.z, true); lo = Math.min(lo, v); hi = Math.max(hi, v); } return hi - lo; };
+  function placeFlat(r, maxVar, f0, f1){
+    let best = null, bv = 1e9;
+    for (let t = 0; t < 40; t++){
+      const p = place(r, f0, f1), v = flat(p.x, p.z, r * 0.7);
+      if (v < maxVar){ return p; }
+      if (v < bv){ bv = v; best = p; }
+      placed.pop();
+    }
+    placed.push({ x: best.x, z: best.z, r }); return best;
+  }
+  { const np = 3 + Math.floor(R() * 3);
+    for (let i = 0; i < np; i++){ const p = placeFlat(150, 9, 0.1, 0.78); plains.push(Object.assign(p, { r0: 95, r1: 175, h: clamp(macro(p.x, p.z, true), 2.5, 10) })); }
+    const nl = 2 + Math.floor(R() * 3);
+    for (let i = 0; i < nl; i++){
+      const p = placeFlat(130, 7, 0.1, 0.75), r = 60 + R() * 55, k = R() * 30;
+      lakes.push(Object.assign(p, { r, lv: clamp(macro(p.x, p.z, true) - 1.0, 2.2, 40), rf: a => r * (0.85 + 0.25 * nC(Math.cos(a) * 1.3 + 20 + k, Math.sin(a) * 1.3 + 20 + k)) }));
+    }
+    lakes.push({ x: D.x, z: D.z, r: D.lr, lv: D.lv, rf: () => D.lr * 0.97, crater: true });
+  }
 
-  // 河：從山腰往外流到海，水面高度一路往下（永遠比兩岸低）
-  const riv = [];
-  {
-    // 先往島中間流（偏向湖那一側），再慢慢彎向大海；繞開湖、平原、火山
-    let th = aM + Math.PI - side * 0.9, px = M.x + Math.cos(th) * M.r * 0.3, pz = M.z + Math.sin(th) * M.r * 0.3, lv = H0(px, pz) - 0.9;
-    const avoid = [{ x: L.x, z: L.z, r: L.r + 28 }, { x: P.x, z: P.z, r: P.r1 + 6 }, { x: V.x, z: V.z, r: V.r + 6 }];
-    for (let i = 0; i < 170; i++){
-      const hh = H0(px, pz);
-      lv = Math.min(lv - 0.04, hh - 0.9);
-      riv.push({ x: px, z: pz, lv: Math.max(lv, -0.25) });
-      if (hh < 0.15) break;
-      const out = Math.atan2(pz, px), dth = Math.atan2(Math.sin(out - th), Math.cos(out - th));
-      th += dth * Math.min(0.06, 0.004 * i) + nE(i * 0.13, 7.7) * 0.22;
+  /* ---------- 3. 粗略全島圖：高度 CH、離岸值 CL ---------- */
+  const CH = new Float32Array(CNV * CNV), CL = new Float32Array(CNV * CNV);
+  for (let j = 0; j < CNV; j++) for (let i = 0; i < CNV; i++){
+    const x = -HALF + i * CS, z = -HALF + j * CS, k = j * CNV + i;
+    const lv = landV(x, z); CL[k] = lv; CH[k] = macro(x, z, false, lv);
+  }
+
+  /* ---------- 4. 河：從山上往下流到海（第一條穿過台地、刻成峽谷，陡崖處自然變成瀑布） ---------- */
+  const rivers = [];
+  const avoid = [...lakes.map(l => ({ x: l.x, z: l.z, r: l.r + 30 })), ...plains.map(p => ({ x: p.x, z: p.z, r: p.r1 + 8 })), { x: V.x, z: V.z, r: V.r * 0.8 }, { x: D.x, z: D.z, r: D.r * 0.95 }];
+  function walk(src, targets, id){
+    let px = src.x, pz = src.z, ti = 0, th = Math.atan2(targets[0].z - pz, targets[0].x - px), lv = macro(px, pz, false) - 0.9;
+    const pts = [], STEP = 8;
+    for (let i = 0; i < 700; i++){
+      const hh = macro(px, pz, false), cw = 1 - sstep(0.7, 0.95, ell(T, px, pz)), can = id === 0 ? cw : 0;
+      lv = Math.min(lv - (0.03 + 0.5 * can), hh - 0.9);
+      const w = 3.5 + 4.5 * Math.min(1, i / 250);
+      pts.push({ x: px, z: pz, lv: Math.max(lv, -0.25), w, wh: lerp(w + 7, 62, can) });
+      if (hh < 0.15 && i > 5) break;
+      const tg = targets[ti];
+      if (Math.hypot(tg.x - px, tg.z - pz) < 70 && ti < targets.length - 1) ti++;
+      const want = Math.atan2(targets[ti].z - pz, targets[ti].x - px);
+      th += clamp(angD(want, th), -0.1, 0.1) + nE(i * 0.11 + id * 17, 7.7) * 0.2;
       for (const o of avoid){
         const ox = px - o.x, oz = pz - o.z, od = Math.hypot(ox, oz);
-        if (od < o.r){ const away = Math.atan2(oz, ox), da = Math.atan2(Math.sin(away - th), Math.cos(away - th)); th += da * 0.3 * (1 - od / o.r); }
+        if (od < o.r){ const away = Math.atan2(oz, ox), da = angD(away, th); th += da * 0.35 * (1 - od / o.r); }
       }
-      px += Math.cos(th) * 3.5; pz += Math.sin(th) * 3.5;
+      px += Math.cos(th) * STEP; pz += Math.sin(th) * STEP;
     }
-    const n = riv.length;
-    riv.forEach((p, i) => { p.w = 3 + 4 * (i / Math.max(1, n - 1)); });
-    const e = riv[n - 1], q = riv[Math.max(0, n - 2)], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
-    riv.push({ x: e.x + dx / l * 8, z: e.z + dz / l * 8, lv: -0.25, w: e.w });   // 多伸進海裡一點
+    const n = pts.length, e = pts[n - 1], q = pts[Math.max(0, n - 2)], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
+    pts.push({ x: e.x + dx / l * 20, z: e.z + dz / l * 20, lv: -0.25, w: e.w, wh: e.wh });
+    return pts;
   }
-  const rb = riv.reduce((b, p) => [Math.min(b[0], p.x), Math.min(b[1], p.z), Math.max(b[2], p.x), Math.max(b[3], p.z)], [1e9, 1e9, -1e9, -1e9]);
-  // 離河中心線多遠、那裡的水面高度和河寬
-  function riverInfo(x, z){
-    if (x < rb[0] - 16 || x > rb[2] + 16 || z < rb[1] - 16 || z > rb[3] + 16) return null;
-    let bd = 1e9, lv = 0, w = 0;
-    for (let i = 0; i < riv.length - 1; i++){
-      const a = riv[i], b = riv[i + 1], vx = b.x - a.x, vz = b.z - a.z, l2 = vx * vx + vz * vz;
-      const t = clamp(((x - a.x) * vx + (z - a.z) * vz) / l2, 0, 1), cx = a.x + vx * t, cz = a.z + vz * t, d = Math.hypot(x - cx, z - cz);
-      if (d < bd){ bd = d; lv = lerp(a.lv, b.lv, t); w = lerp(a.w, b.w, t); }
+  {
+    const nr = 3 + Math.floor(R() * 3), P = ridge.pts;
+    // 第一條：從離台地最近的山峰出發，穿過台地
+    let pk = P[0], bd = 1e9; for (const p of P){ const d = Math.hypot(p.x - T.x, p.z - T.z); if (d < bd){ bd = d; pk = p; } }
+    const ta = Math.atan2(T.z, T.x), toT = Math.atan2(T.z - pk.z, T.x - pk.x);
+    rivers.push(walk({ x: pk.x + Math.cos(toT) * 90, z: pk.z + Math.sin(toT) * 90 }, [{ x: T.x, z: T.z }, pol(ta, 3000)], 0));
+    for (let i = 1; i < nr; i++){
+      const p = P[(i * 2 + 1) % 5], a = R() * 6.283, sa = Math.atan2(p.z, p.x) + (R() - 0.5) * 1.2;
+      rivers.push(walk({ x: p.x + Math.cos(a) * 110, z: p.z + Math.sin(a) * 110 }, [pol(sa, 3000)], i));
     }
-    return { d: bd, lv, w };
   }
+  const RD = new Float32Array(CNV * CNV).fill(1e4), RLV = new Float32Array(CNV * CNV), RW = new Float32Array(CNV * CNV), RWH = new Float32Array(CNV * CNV);
+  for (const pts of rivers) for (let s = 0; s < pts.length - 1; s++){
+    const a = pts[s], b = pts[s + 1], vx = b.x - a.x, vz = b.z - a.z, l2 = vx * vx + vz * vz || 1, m = Math.max(a.wh, b.wh) + 24;
+    const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - m + HALF) / CS)), i1 = Math.min(CN, Math.ceil((Math.max(a.x, b.x) + m + HALF) / CS));
+    const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - m + HALF) / CS)), j1 = Math.min(CN, Math.ceil((Math.max(a.z, b.z) + m + HALF) / CS));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++){
+      const x = -HALF + i * CS, z = -HALF + j * CS, t = clamp(((x - a.x) * vx + (z - a.z) * vz) / l2, 0, 1), d = Math.hypot(x - a.x - vx * t, z - a.z - vz * t), k = j * CNV + i;
+      if (d < RD[k]){ RD[k] = d; RLV[k] = lerp(a.lv, b.lv, t); RW[k] = lerp(a.w, b.w, t); RWH[k] = lerp(a.wh, b.wh, t); }
+    }
+  }
+  const statsBuild = performance.now() - tStart;
 
-  // 高度格子、水的種類（0 陸地 1 湖 2 河 3 海）、水面高度、地帶（之後放植物、建築用）
-  const H = new Float32Array(NV * NV), WT = new Uint8Array(NV * NV), WL = new Float32Array(NV * NV), ZN = new Uint8Array(NV * NV);
-  for (let j = 0; j < NV; j++) for (let i = 0; i < NV; i++){
-    const x = -HALF + i * CELL, z = -HALF + j * CELL, k = j * NV + i;
-    let h = H0(x, z);
-    const ri = riverInfo(x, z);
-    if (ri && ri.d < ri.w + 7){
-      const bed = ri.lv - 1.0 - 0.4 * (ri.w / 6);
-      h = Math.min(h, lerp(bed, h, sstep(ri.w * 0.55, ri.w + 6, ri.d)));
-      if (ri.d < ri.w * 0.9 && ri.lv > h){ WT[k] = 2; WL[k] = ri.lv; }
+  /* ---------- 5. 公式 F(x,z)：任何位置的高度（細部雜訊＋濕地＋刻河道），不管什麼時候算、先算哪塊，結果都一樣 ---------- */
+  let _rd = 1e4, _rw = 0, _rwh = 0, _rlv = 0, _gr = 0;
+  const EDITS = new Map();   // 第 2 階段：玩家整地改過的高度，key＝最細層的塊，value＝33×33 的高度差（目前是空的）
+  function riverAt(x, z){
+    const gx = clamp((x + HALF) / CS, 0, CN - 0.001), gz = clamp((z + HALF) / CS, 0, CN - 0.001), i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j, k = j * CNV + i;
+    if (Math.min(RD[k], RD[k + 1], RD[k + CNV], RD[k + CNV + 1]) > 90){ _rd = 1e4; return 1e4; }
+    const w00 = (1 - fx) * (1 - fz), w10 = fx * (1 - fz), w01 = (1 - fx) * fz, w11 = fx * fz;
+    _rd = RD[k] * w00 + RD[k + 1] * w10 + RD[k + CNV] * w01 + RD[k + CNV + 1] * w11;
+    _rw = RW[k] * w00 + RW[k + 1] * w10 + RW[k + CNV] * w01 + RW[k + CNV + 1] * w11;
+    _rwh = RWH[k] * w00 + RWH[k + 1] * w10 + RWH[k + CNV] * w01 + RWH[k + CNV + 1] * w11;
+    _rlv = RLV[k] * w00 + RLV[k + 1] * w10 + RLV[k + CNV] * w01 + RLV[k + CNV + 1] * w11;
+    return _rd;
+  }
+  function F(x, z){
+    const gx = clamp((x + HALF) / CS, 0, CN - 0.001), gz = clamp((z + HALF) / CS, 0, CN - 0.001), i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j, k = j * CNV + i;
+    const a = CH[k], b = CH[k + 1], c = CH[k + CNV], d = CH[k + CNV + 1];
+    let h = a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz;
+    _gr = Math.max(Math.abs(b - a), Math.abs(d - c), Math.abs(c - a), Math.abs(d - b)) / CS;
+    const amp = h < 0 ? 0.25 : 0.3 + 3.2 * sstep(0.1, 0.7, _gr) + 1.2 * sstep(25, 140, h);
+    h += amp * (fbm(nA, x * 0.045 + 11, z * 0.045 + 11, 2) * 0.8 + nB(x * 0.17, z * 0.17) * 0.3);
+    if (h > -1 && h < 12){   // 濕地：低窪、水和泥交錯（水面高 0.5）
+      const ss = ell(S, x, z);
+      if (ss < 0.98){ const w = 1 - sstep(0.6, 0.95, ss); h = lerp(h, 0.5 + 0.6 * (nF(x * 0.03, z * 0.03) + 0.5 * nF(x * 0.09 + 7, z * 0.09)), w); }
     }
-    const dl = Math.hypot(x - L.x, z - L.z);
-    if (!WT[k] && dl < L.r * 1.6 && h < L.lv && dl < lakeR(Math.atan2(z - L.z, x - L.x)) + 2){ WT[k] = 1; WL[k] = L.lv; }
-    if (!WT[k] && h < 0){ WT[k] = 3; WL[k] = 0; }
-    if (!WT[k] && h > 0.8 && Math.hypot(x - P.x, z - P.z) > P.r0) h += (hash(i, j, seed) - 0.5) * 0.45;
-    H[k] = h;
+    const rd = riverAt(x, z);
+    if (rd < _rwh){ const bed = _rlv - 1.0 - 0.4 * (_rw / 6), t = sstep(_rw + 2, _rw + 2 + 0.4 * (_rwh - _rw), rd); h = Math.min(h, lerp(bed, h, t)); }
+    if (EDITS.size){ const e = EDITS.get(Math.floor((x + HALF) / 80) * 4096 + Math.floor((z + HALF) / 80)); if (e) h += e(x, z); }
+    return h;
   }
-  // 離河、湖多遠（兩次掃描的距離轉換）：水邊的蘆葦、泥土色用
-  const WD = new Float32Array(NV * NV);
-  for (let k = 0; k < WD.length; k++) WD[k] = WT[k] === 1 || WT[k] === 2 ? 0 : 1e9;
-  const D1 = CELL, D2 = CELL * 1.4142;
-  for (let j = 0; j < NV; j++) for (let i = 0; i < NV; i++){
-    const k = j * NV + i; let v = WD[k];
-    if (i > 0) v = Math.min(v, WD[k - 1] + D1);
-    if (j > 0){ v = Math.min(v, WD[k - NV] + D1); if (i > 0) v = Math.min(v, WD[k - NV - 1] + D2); if (i < N) v = Math.min(v, WD[k - NV + 1] + D2); }
-    WD[k] = v;
+  // 水的種類（0 陸地 1 湖 2 河 3 海 4 沼澤淺水）和水面高度
+  let _wt = 0, _wl = 0;
+  function wInfo(x, z, h){
+    _wt = 0; _wl = 0;
+    const rd = riverAt(x, z);
+    if (rd < _rw * 0.9 && _rlv > h){ _wt = 2; _wl = _rlv; return; }
+    for (const l of lakes){
+      const dx = x - l.x, dz = z - l.z; if (dx > l.r * 1.5 || dx < -l.r * 1.5 || dz > l.r * 1.5 || dz < -l.r * 1.5) continue;
+      if (Math.hypot(dx, dz) < l.rf(Math.atan2(dz, dx)) + 2 && h < l.lv){ _wt = 1; _wl = l.lv; return; }
+    }
+    if (h < 0){ _wt = 3; _wl = 0; return; }
+    if (h < 0.5 && ell(S, x, z) < 0.95){ _wt = 4; _wl = 0.5; }
   }
-  for (let j = N; j >= 0; j--) for (let i = N; i >= 0; i--){
-    const k = j * NV + i; let v = WD[k];
-    if (i < N) v = Math.min(v, WD[k + 1] + D1);
-    if (j < N){ v = Math.min(v, WD[k + NV] + D1); if (i < N) v = Math.min(v, WD[k + NV + 1] + D2); if (i > 0) v = Math.min(v, WD[k + NV - 1] + D2); }
-    WD[k] = v;
-  }
+  const mG = (x, z) => { const gx = clamp((x + HALF) / CS, 0, CN - 0.001), gz = clamp((z + HALF) / CS, 0, CN - 0.001), i = gx | 0, j = gz | 0, k = j * CNV + i; const a = CH[k]; return Math.max(Math.abs(CH[k + 1] - a), Math.abs(CH[k + CNV + 1] - CH[k + CNV]), Math.abs(CH[k + CNV] - a), Math.abs(CH[k + CNV + 1] - CH[k + 1])) / CS; };
+  const mBil = (A, x, z) => { const gx = clamp((x + HALF) / CS, 0, CN - 0.001), gz = clamp((z + HALF) / CS, 0, CN - 0.001), i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j, k = j * CNV + i; return A[k] * (1 - fx) * (1 - fz) + A[k + 1] * fx * (1 - fz) + A[k + CNV] * (1 - fx) * fz + A[k + CNV + 1] * fx * fz; };
 
-  const gi = x => clamp(Math.round((x + HALF) / CELL), 0, N);
-  const vk = (x, z) => gi(z) * NV + gi(x);
-  // 跟網格三角形完全一致的高度（恐龍的腳、植物都踩得剛好）
-  function hAt(x, z){
-    const gx = clamp((x + HALF) / CELL, 0, N - 0.0001), gz = clamp((z + HALF) / CELL, 0, N - 0.0001);
-    const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j, k = j * NV + i;
-    const h00 = H[k], h10 = H[k + 1], h01 = H[k + NV], h11 = H[k + NV + 1];
-    if ((i + j) & 1){
-      if (fx + fz < 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
-      return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
-    }
-    if (fz > fx) return h00 + (h11 - h01) * fx + (h01 - h00) * fz;
-    return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
-  }
-  const slopeK = k => {
-    const i = k % NV, j = (k / NV) | 0, h = H[k];
-    let m = 0;
-    if (i > 0) m = Math.max(m, Math.abs(h - H[k - 1])); if (i < N) m = Math.max(m, Math.abs(h - H[k + 1]));
-    if (j > 0) m = Math.max(m, Math.abs(h - H[k - NV])); if (j < N) m = Math.max(m, Math.abs(h - H[k + NV]));
-    return m / CELL;
-  };
-  // 森林密度 0～1：平原、海灘、火山、高山少
+  // 森林密度 0～1：平原、草原、濕地、海灘、火山、高山少
   function forest(x, z){
-    const d = Math.hypot(x, z), t = d / shore(Math.atan2(z, x));
-    let f = (fbm(nD, x * 0.009 + 3, z * 0.009 + 3, 3) + 0.2) * 1.9;
-    const dm = Math.hypot(x - M.x, z - M.z); f += 0.35 * (1 - sstep(M.r * 0.6, M.r * 1.3, dm));
-    f *= sstep(P.r0 - 5, P.r1 + 10, Math.hypot(x - P.x, z - P.z));
-    f *= 1 - sstep(0.84, 0.94, t);
-    f *= sstep(V.r * 0.85, V.r * 1.25, Math.hypot(x - V.x, z - V.z));
+    const h = mBil(CH, x, z), cl = mBil(CL, x, z);
+    let f = (fbm(nD, x * 0.006 + 3, z * 0.006 + 3, 3) + 0.25) * 1.9 + 0.2;
+    f *= sstep(0.03, 0.16, cl) * (1 - sstep(110, 170, h));
+    for (const p of plains) f *= sstep(p.r0 - 5, p.r1 + 10, Math.hypot(x - p.x, z - p.z));
+    f *= 0.12 + 0.88 * sstep(0.55, 1.05, ell(G, x, z));
+    f *= 0.25 + 0.75 * sstep(0.7, 1.1, ell(S, x, z));
+    f *= sstep(V.r * 0.85, V.r * 1.25, Math.hypot(x - V.x, z - V.z)) * sstep(D.r * 0.5, D.r * 0.95, Math.hypot(x - D.x, z - D.z));
     return clamp(f, 0, 1);
   }
-  // 地帶：0 水 1 海灘 2 陸地 3 岩石 4 火山 5 平原（保留給建築）
-  for (let k = 0; k < ZN.length; k++){
-    const i = k % NV, j = (k / NV) | 0, x = -HALF + i * CELL, z = -HALF + j * CELL, h = H[k];
-    const t = Math.hypot(x, z) / shore(Math.atan2(z, x));
-    if (WT[k]) ZN[k] = 0;
-    else if (Math.hypot(x - V.x, z - V.z) < V.r * 0.95) ZN[k] = 4;
-    else if (slopeK(k) > 0.85 || h > 58) ZN[k] = 3;
-    else if (Math.hypot(x - P.x, z - P.z) < P.r0 - 4) ZN[k] = 5;
-    else if (t > 0.88 && h < 2.6) ZN[k] = 1;
-    else ZN[k] = 2;
+  // 地帶：0 水 1 海灘／沙洲 2 林地 3 岩壁 4 活火山 5 建築平原 6 草原 7 濕地 8 台地頂 9 峽谷谷底 10 死火山區
+  function zoneOf(x, z, h, sl, cl, wt){
+    if (wt) return 0;
+    if (Math.hypot(x - V.x, z - V.z) < V.r * 0.95) return 4;
+    if (Math.hypot(x - D.x, z - D.z) < D.r * 0.95) return 10;
+    if (sl > 0.85) return 3;
+    for (const p of plains) if (Math.hypot(x - p.x, z - p.z) < p.r0 - 4) return 5;
+    if (ell(S, x, z) < 0.9) return 7;
+    if (_rd < _rwh && _rwh > 40) return 9;
+    if (ell(T, x, z) < 0.9 && h > T.top - 6) return 8;
+    if (ell(G, x, z) < 0.9) return 6;
+    if (h < 2.4 && cl < 0.14) return 1;
+    return 2;
   }
-
-  /* ---------- 地形網格（8×8 塊） ---------- */
-  const group = new THREE.Group();
-  const terrMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0 });
   const col = new THREE.Color();
-  function surfCol(x, z, h, slope, wt, wl, k){
+  function cellCol(x, z, h, hs, cs, k){
+    wInfo(x, z, h);
+    const wt = _wt, wl = _wl, rdc = _rd, rwc = _rw;
     if (wt === 3 || (h < 0 && !wt)){
       const d = -h;
       if (d < 1) col.copy(PAL.sh0).lerp(PAL.sh1, d);
@@ -235,94 +399,290 @@ function build(seed){
       else col.copy(PAL.sh2).lerp(PAL.sh3, clamp((d - 4) / 5, 0, 1));
       return col;
     }
-    if ((wt === 1 || wt === 2) && h < wl) return col.copy(PAL.bed).lerp(PAL.mud, hash(k, 3, 7));
-    const dv = Math.hypot(x - V.x, z - V.z);
-    if (dv < V.r * 0.95){
-      if (dv < V.cr * 1.4) return col.copy(PAL.crater);
-      col.copy(slope > 0.7 ? PAL.volc : PAL.volc2).lerp(PAL.ash, sstep(V.r * 0.6, V.r * 0.95, dv) * 0.8);
-      return col;
+    if (wt === 4) return col.copy(PAL.marshMud).lerp(PAL.marsh2, hash(k, 3, 5) * 0.5);
+    if (wt) return col.copy(PAL.bed).lerp(PAL.mud, hash(k, 3, 7));
+    if (cs >= 10 && rdc < Math.max(rwc * 0.9, cs * 0.5) && h > 0.2) return col.copy(PAL.riverFar);   // 遠處的河直接畫在地形顏色裡
+    const sl = Math.max(mG(x, z), hs);
+    const cl = mBil(CL, x, z), zn = zoneOf(x, z, h, sl, cl, 0);
+    const n = nE(x * 0.06, z * 0.06), j9 = hash(k, 2, 9);
+    switch (zn){
+      case 4: { const dv = Math.hypot(x - V.x, z - V.z); if (dv < V.cr * 1.5) return col.copy(PAL.crater); col.copy(sl > 0.7 ? PAL.volc : PAL.volc2).lerp(PAL.ash, sstep(V.r * 0.6, V.r * 0.95, dv) * 0.8); return col; }
+      case 10: { const dd = Math.hypot(x - D.x, z - D.z); col.copy(sl > 0.6 ? PAL.deadv : PAL.deadv2).lerp(PAL.scrub2, sstep(D.r * 0.5, D.r * 0.95, dd) * 0.7); return col; }
+      case 3: {
+        col.copy(n > 0.1 ? PAL.lime : PAL.rock).lerp(PAL.rock2, (nC(x * 0.21 + 3, z * 0.21 + 3) + 1) * 0.3);
+        if (_rwh > 40 && _rd < _rwh + 10) col.copy(PAL.canyon).lerp(PAL.canyon2, 0.5 + 0.5 * Math.sin(h * 0.45));   // 峽谷壁：一層一層的岩紋
+        else if (cl < 0.06) col.lerp(PAL.cliff, 0.6);
+        return col;
+      }
+      case 9: return col.copy(PAL.canyon).lerp(PAL.canyon2, 0.5 + 0.5 * Math.sin(h * 0.9)).lerp(PAL.bank, rdc < rwc + 4 ? 0.5 : 0);
+      case 1: return col.copy(h < 1.15 ? PAL.wet : PAL.sand).lerp(PAL.sand2, j9 * 0.6).lerp(PAL.grass, sstep(1.9, 2.4, h) * 0.7);
+      case 7: return col.copy(PAL.marsh).lerp(PAL.marsh2, 0.5 + 0.5 * nB(x * 0.05, z * 0.05)).lerp(PAL.marshMud, h < 0.9 ? 0.6 : 0.1);
+      case 8: return col.copy(PAL.scrub).lerp(PAL.scrub2, 0.5 + 0.5 * n).lerp(PAL.rock, sstep(T.top - 6, T.top - 12, h) * 0.5);
+      case 6: col.copy(n > 0.1 ? PAL.prairie2 : PAL.prairie); if (nD(x * 0.05 + 9, z * 0.05 + 9) > 0.55) col.lerp(PAL.dirt, 0.35); return col;
     }
-    const n = nE(x * 0.06, z * 0.06);
-    if (slope > 0.85 || h > 58) return col.copy(n > 0.1 ? PAL.lime : PAL.rock).lerp(PAL.rock2, (nC(x * 0.21 + 3, z * 0.21 + 3) + 1) * 0.3);
-    const t = Math.hypot(x, z) / shore(Math.atan2(z, x));
-    if (t > 0.86 && h < 2.6) return col.copy(h < 1.15 ? PAL.wet : PAL.sand).lerp(PAL.sand2, hash(k, 2, 9) * 0.6).lerp(PAL.grass, sstep(1.9, 2.6, h) * 0.7);
-    const wd = WD[k];
     const f = forest(x, z);
     col.copy(n > 0.2 ? PAL.grass3 : n < -0.25 ? PAL.grass2 : PAL.grass);
+    if (zn === 5) return col.lerp(PAL.grass3, 0.4);
     col.lerp(f > 0.75 ? PAL.jungle : PAL.floor, sstep(0.25, 0.65, f));
     if (nD(x * 0.05 + 9, z * 0.05 + 9) > 0.5 && f < 0.6) col.lerp(PAL.dirt, 0.55);
-    if (wd < 4) col.lerp(PAL.bank, 0.5 * (1 - wd / 4));
-    if (slope > 0.55) col.lerp(PAL.rock, sstep(0.55, 0.85, slope) * 0.7);
+    if (rdc < rwc + 5) col.lerp(PAL.bank, 0.5 * (1 - (rdc - rwc) / 5));
+    if (sl > 0.55) col.lerp(PAL.rock, sstep(0.55, 0.85, sl) * 0.7);
     return col;
   }
-  const chunks = [];
-  const TG = PK.budget.terrainGroup, SPAN = CC * TG;   // 每個網格涵蓋 TG×TG 塊（植物細節仍以 CH×CH 塊為單位切換，和這裡無關）
-  function buildChunk(cx, cz){
-    const pos = [], cl = [];
-    const i0 = cx * SPAN, j0 = cz * SPAN;
-    const V3 = (i, j) => [-HALF + i * CELL, H[j * NV + i], -HALF + j * CELL];
-    const tri = (a, b, c, k, s) => {
-      if (a[1] < -9 && b[1] < -9 && c[1] < -9) return;   // 海底深處看不到
-      const x = (a[0] + b[0] + c[0]) / 3, z = (a[2] + b[2] + c[2]) / 3, h = (a[1] + b[1] + c[1]) / 3;
-      const sl = (Math.max(a[1], b[1], c[1]) - Math.min(a[1], b[1], c[1])) / CELL;
-      const cc = surfCol(x, z, h, sl, WT[k], WL[k], k), j = 0.92 + hash(k, s, 11) * 0.16;
-      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-      for (let q = 0; q < 3; q++) cl.push(cc.r * j, cc.g * j, cc.b * j);
-    };
-    for (let j = j0; j < j0 + SPAN; j++) for (let i = i0; i < i0 + SPAN; i++){
-      const k = j * NV + i, p00 = V3(i, j), p10 = V3(i + 1, j), p01 = V3(i, j + 1), p11 = V3(i + 1, j + 1);
-      if ((i + j) & 1){ tri(p00, p01, p10, k, 1); tri(p10, p01, p11, k, 2); }
-      else { tri(p00, p01, p11, k, 1); tri(p00, p11, p10, k, 2); }
+
+  /* ---------- 6. 對外的查詢（和第 0 階段一樣的名字） ---------- */
+  const N0 = WS / CELL;
+  function hAt(x, z){
+    const gx = clamp((x + HALF) / CELL, 0, N0 - 0.0001), gz = clamp((z + HALF) / CELL, 0, N0 - 0.0001);
+    const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j;
+    const h00 = F(-HALF + i * CELL, -HALF + j * CELL), h10 = F(-HALF + (i + 1) * CELL, -HALF + j * CELL), h01 = F(-HALF + i * CELL, -HALF + (j + 1) * CELL), h11 = F(-HALF + (i + 1) * CELL, -HALF + (j + 1) * CELL);
+    if ((i + j) & 1){
+      if (fx + fz < 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+      return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
     }
-    if (!pos.length) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(cl, 3));
-    g.computeVertexNormals(); g.computeBoundingSphere();
-    const m = new THREE.Mesh(g, terrMat);
-    m.castShadow = true; m.receiveShadow = true; m.userData.cat = 'terrain';
+    if (fz > fx) return h00 + (h11 - h01) * fx + (h01 - h00) * fz;
+    return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
+  }
+  function waterAt(x, z){ wInfo(x, z, F(x, z)); return { t: _wt, lv: _wl }; }
+  function surfAt(x, z){ const h = hAt(x, z); wInfo(x, z, h); return Math.max(h, _wt ? _wl : 0); }
+  function slope(x, z){ const g = 2.5, h = hAt(x, z); return Math.max(Math.abs(h - hAt(x - g, z)), Math.abs(h - hAt(x + g, z)), Math.abs(h - hAt(x, z - g)), Math.abs(h - hAt(x, z + g))) / g; }
+  function waterDist(x, z){
+    let m = 1e9; const rd = riverAt(x, z); if (rd < 1e3) m = Math.max(0, rd - _rw);
+    for (const l of lakes){ const dx = x - l.x, dz = z - l.z; m = Math.min(m, Math.max(0, Math.hypot(dx, dz) - l.rf(Math.atan2(dz, dx)))); }
     return m;
   }
-  for (let cz = 0; cz < CH / TG; cz++) for (let cx = 0; cx < CH / TG; cx++){
-    const m = buildChunk(cx, cz); chunks.push(m); if (m) group.add(m);
+  function zone(x, z){ const h = hAt(x, z); wInfo(x, z, h); const wt = _wt; return zoneOf(x, z, h, slope(x, z), mBil(CL, x, z), wt); }
+
+  /* ---------- 7. 地形塊：5 層四分樹、用到才算、分幾次算 ---------- */
+  const group = new THREE.Group(); group.userData.cat = 'terrain';
+  const terrMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  const TRI = NT * NT * 2 + 4 * NT * 2, VPT = TRI * 3, FPT = VPT * 3;   // 一塊的三角形數（含 4 邊的裙邊）、頂點數、浮點數
+  const SLOTS = TB.slots;
+  const levels = [];
+  for (let k = 0; k < NLV; k++){
+    const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3), cl = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3);
+    pos.setUsage(THREE.DynamicDrawUsage); cl.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', pos); geo.setAttribute('color', cl); geo.setDrawRange(0, 0);
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1e6);
+    const mesh = new THREE.Mesh(geo, terrMat); mesh.frustumCulled = false; mesh.castShadow = k === 0; mesh.receiveShadow = k === 0; mesh.userData.cat = 'terrain'; mesh.name = '地形層' + k;
+    group.add(mesh);
+    levels.push({ geo, pos, cl, mesh, used: 0, tiles: [], slotOf: new Map() });
+  }
+  const tiles = new Map();
+  const tkey = (k, i, j) => k * 10000 + j * 100 + i;
+  const tsize = k => NT * CELL * (1 << k), tcell = k => CELL * (1 << k);
+  function getTile(k, i, j){
+    const key = tkey(k, i, j); let t = tiles.get(key);
+    if (!t){ const S = tsize(k); t = { key, k, i, j, x0: -HALF + i * S, z0: -HALF + j * S, S, state: 0, last: 0, pos: null, cl: null, ymin: -10, ymax: 240, gen: null }; tiles.set(key, t); }
+    return t;
+  }
+  function* genTile(t){
+    const k = t.k, cs = tcell(k), x0 = t.x0, z0 = t.z0, M = NT + 1, hs = new Float32Array(M * M);
+    for (let j = 0; j < M; j++){
+      for (let i = 0; i < M; i++) hs[j * M + i] = F(x0 + i * cs, z0 + j * cs);
+      if ((j & 1) === 1) yield;
+    }
+    const pos = new Float32Array(FPT), cl = new Float32Array(FPT), cc = new Float32Array(NT * NT * 3);
+    let p = 0, ymin = 1e9, ymax = -1e9;
+    const gi0 = t.i * NT, gj0 = t.j * NT;
+    const push = (x, y, z, r, g, b) => { pos[p] = x; pos[p + 1] = y; pos[p + 2] = z; cl[p] = r; cl[p + 1] = g; cl[p + 2] = b; p += 3; };
+    for (let j = 0; j < NT; j++){
+      for (let i = 0; i < NT; i++){
+        const h00 = hs[j * M + i], h10 = hs[j * M + i + 1], h01 = hs[(j + 1) * M + i], h11 = hs[(j + 1) * M + i + 1];
+        const hc = (h00 + h10 + h01 + h11) * 0.25, hs_ = (Math.max(h00, h10, h01, h11) - Math.min(h00, h10, h01, h11)) / cs;
+        const gi = gi0 + i, gj = gj0 + j, kk = gj * 4096 + gi;
+        const c = cellCol(x0 + (i + 0.5) * cs, z0 + (j + 0.5) * cs, hc, hs_, cs, kk);
+        const cr = c.r, cg = c.g, cb = c.b, o = (j * NT + i) * 3; cc[o] = cr; cc[o + 1] = cg; cc[o + 2] = cb;
+        const xa = x0 + i * cs, xb = xa + cs, za = z0 + j * cs, zb = za + cs;
+        const j1 = 0.92 + hash(gi, gj, 11) * 0.16, j2 = 0.92 + hash(gi, gj, 12) * 0.16;
+        if ((gi + gj) & 1){
+          push(xa, h00, za, cr * j1, cg * j1, cb * j1); push(xa, h01, zb, cr * j1, cg * j1, cb * j1); push(xb, h10, za, cr * j1, cg * j1, cb * j1);
+          push(xb, h10, za, cr * j2, cg * j2, cb * j2); push(xa, h01, zb, cr * j2, cg * j2, cb * j2); push(xb, h11, zb, cr * j2, cg * j2, cb * j2);
+        } else {
+          push(xa, h00, za, cr * j1, cg * j1, cb * j1); push(xa, h01, zb, cr * j1, cg * j1, cb * j1); push(xb, h11, zb, cr * j1, cg * j1, cb * j1);
+          push(xa, h00, za, cr * j2, cg * j2, cb * j2); push(xb, h11, zb, cr * j2, cg * j2, cb * j2); push(xb, h10, za, cr * j2, cg * j2, cb * j2);
+        }
+        if (h00 < ymin) ymin = h00; if (h00 > ymax) ymax = h00;
+      }
+      yield;
+    }
+    // 裙邊：每塊四周往下垂一圈，遮住粗細交界的縫
+    const sd = cs * 2 + 1;
+    const skirt = (xa, ha, za, xb, hb, zb, o) => {
+      const r = cc[o], g = cc[o + 1], b = cc[o + 2];
+      push(xa, ha, za, r, g, b); push(xa, ha - sd, za, r, g, b); push(xb, hb, zb, r, g, b);
+      push(xb, hb, zb, r, g, b); push(xa, ha - sd, za, r, g, b); push(xb, hb - sd, zb, r, g, b);
+    };
+    for (let i = 0; i < NT; i++){
+      const xa = x0 + i * cs, xb = xa + cs, zN = z0, zS = z0 + NT * cs;
+      skirt(xa, hs[i], zN, xb, hs[i + 1], zN, i * 3);
+      skirt(xa, hs[NT * M + i], zS, xb, hs[NT * M + i + 1], zS, ((NT - 1) * NT + i) * 3);
+    }
+    for (let j = 0; j < NT; j++){
+      const za = z0 + j * cs, zb = za + cs, xW = x0, xE = x0 + NT * cs;
+      skirt(xW, hs[j * M], za, xW, hs[(j + 1) * M], zb, j * NT * 3);
+      skirt(xE, hs[j * M + NT], za, xE, hs[(j + 1) * M + NT], zb, (j * NT + NT - 1) * 3);
+    }
+    for (let q = 1; q < hs.length; q++){ if (hs[q] < ymin) ymin = hs[q]; if (hs[q] > ymax) ymax = hs[q]; }
+    t.pos = pos; t.cl = cl; t.ymin = ymin; t.ymax = ymax;
   }
 
-  /* ---------- 水 ---------- */
-  const sea = new THREE.Mesh((() => { const g = new THREE.PlaneGeometry(3000, 3000, 100, 100); g.rotateX(-Math.PI / 2); return g; })(), waterMat('#2C6F7B', 0.8, 0.22));
-  sea.receiveShadow = true; group.add(sea);
-  const bedP = new THREE.Mesh((() => { const g = new THREE.PlaneGeometry(3000, 3000, 1, 1); g.rotateX(-Math.PI / 2); return g; })(), new THREE.MeshStandardMaterial({ color: '#1E4850', roughness: 1 }));
-  bedP.position.y = -9.6; group.add(bedP);
-  // 湖：不規則的多邊形水面
-  {
-    const pos = [], n = 36, rr = a => lakeR(a) + 3;
+  // 每格畫面：決定要畫哪些塊、補算還沒算的塊、換上去
+  const frustum = new THREE.Frustum(), _pm = new THREE.Matrix4(), _sph = new THREE.Sphere();
+  let frame = 0, ring = TB.ring.hi, sliceMs = TB.sliceMs.hi, splitSet = new Set(), need = [], cur = null, shown = new Set(), eco = false;
+  const stats = { build: statsBuild, maxSlice: 0, maxStep: 0, stepInfo: '', tiles: 0, built: 0, hist: [] };
+  let camX = 0, camY = 0, camZ = 0, pendingN = 0, stepEst = 0;
+  function boxDist(t){
+    const h = t.S / 2, cx = t.x0 + h, cz = t.z0 + h;
+    const dx = Math.max(Math.abs(camX - cx) - h, 0), dz = Math.max(Math.abs(camZ - cz) - h, 0), dy = camY > t.ymax ? camY - t.ymax : camY < t.ymin ? t.ymin - camY : 0;
+    return Math.sqrt(dx * dx + dz * dz + dy * dy);
+  }
+  function show(t, out, wantNeed){
+    t.last = frame;
+    const d = boxDist(t);
+    const split = t.k > 0 && d < ring[t.k - 1] * (splitSet.has(t.key) ? 1.12 : 1);
+    if (split) splitSet.add(t.key); else splitSet.delete(t.key);
+    if (t.state !== 2 && t.state !== 1 && wantNeed) { need.push(t); }
+    // 看得到嗎（鏡頭外的不畫；離鏡頭近的、剛剛才畫過的多留一點邊）
+    const h = t.S / 2; _sph.center.set(t.x0 + h, (t.ymin + t.ymax) / 2, t.z0 + h);
+    _sph.radius = Math.sqrt(2 * h * h + Math.pow((t.ymax - t.ymin) / 2, 2)) * (shown.has(t.key) ? 1.35 : 1.08) + 20;
+    const vis = d < 60 || frustum.intersectsSphere(_sph);
+    if (!split){
+      if (!vis) return true;
+      if (t.state === 2){ out.push(t); return true; }
+      return false;
+    }
+    const tmp = [], s = t.S / 2;
+    let ok = true;
+    for (let q = 0; q < 4; q++){ const c = getTile(t.k - 1, t.i * 2 + (q & 1), t.j * 2 + (q >> 1)); if (!show(c, tmp, wantNeed)) ok = false; }
+    if (ok){ for (const c of tmp) out.push(c); return true; }
+    if (!vis) return true;
+    if (t.state === 2){ out.push(t); return true; }
+    return false;
+  }
+  function sync(list){
+    const want = new Set(list.map(t => t.key));
+    let changed = false;
+    for (const L of levels){
+      // 離開的塊：用最後一塊補上它的位置，維持連續
+      for (let s = L.used - 1; s >= 0; s--){
+        const t = L.tiles[s];
+        if (want.has(t.key)) continue;
+        const last = L.used - 1, tl = L.tiles[last];
+        if (s !== last){ L.pos.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.cl.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.tiles[s] = tl; L.slotOf.set(tl.key, s); }
+        L.tiles.length = last; L.slotOf.delete(t.key); L.used = last; changed = true; L.dirty = 0;
+      }
+    }
+    for (const t of list){
+      const L = levels[t.k];
+      if (L.slotOf.has(t.key)) continue;
+      if (L.used >= SLOTS){ if (!sync.warned){ sync.warned = 1; console.warn('[地形] 這一層同時要畫的塊太多，超過', SLOTS); } continue; }
+      const s = L.used++; L.tiles[s] = t; L.slotOf.set(t.key, s);
+      L.pos.array.set(t.pos, s * FPT); L.cl.array.set(t.cl, s * FPT); changed = true;
+    }
+    if (changed) for (const L of levels){
+      L.geo.setDrawRange(0, L.used * VPT);
+      L.pos.needsUpdate = true; L.cl.needsUpdate = true;
+      L.pos.updateRange.offset = 0; L.pos.updateRange.count = L.used * FPT; L.cl.updateRange.offset = 0; L.cl.updateRange.count = L.used * FPT;
+      L.mesh.visible = L.used > 0;
+    }
+    shown = want;
+    return changed;
+  }
+  // 回傳 true＝畫面上的地形塊有變（影子要重畫）
+  function update(camera, budgetMs){
+    frame++;
+    camX = camera.position.x; camY = camera.position.y; camZ = camera.position.z;
+    camera.updateMatrixWorld();
+    _pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); frustum.setFromProjectionMatrix(_pm);
+    need.length = 0;
+    const out = [], rs = tsize(NLV - 1), nr = WS / rs;
+    for (let j = 0; j < nr; j++) for (let i = 0; i < nr; i++) show(getTile(NLV - 1, i, j), out, true);
+    pendingN = need.length;
+    // 先算粗的（保證有東西可以先顯示），同一層先算近的
+    need.sort((a, b) => b.k - a.k || boxDist(a) - boxDist(b));
+    const t0 = performance.now(), end = t0 + budgetMs;
+    let did = false;
+    while (performance.now() + (did ? stepEst : 0) < end){
+      if (!cur){
+        cur = need.shift(); if (!cur) break;
+        if (cur.state === 2) { cur = null; continue; }
+        cur.state = 1; cur.gen = genTile(cur);
+      }
+      const s0 = performance.now(); const r = cur.gen.next(); did = true;
+      const sd = performance.now() - s0; stepEst = Math.max(sd, stepEst * 0.97); if (sd > stats.maxStep){ stats.maxStep = sd; stats.stepInfo = cur.k + ':' + stats.built; }
+      if (r.done){ cur.state = 2; cur.gen = null; stats.built++; cur = null; }
+    }
+    const spent = performance.now() - t0; if (did){ if (spent > stats.maxSlice) stats.maxSlice = spent; if (stats.hist.length < 4000) stats.hist.push(spent); }
+    let list = out;
+    if (did){ out.length = 0; need.length = 0; for (let j = 0; j < nr; j++) for (let i = 0; i < nr; i++) show(getTile(NLV - 1, i, j), out, false); list = out; }
+    const changed = sync(list);
+    // 太久沒用的丟掉（再用到時重算，結果一樣）
+    if (tiles.size > TB.cache){
+      let nb = 0; const old = [];
+      tiles.forEach(t => {
+        if (t.state === 2){ nb++; if (t.k < NLV - 1 && t.last < frame && !shown.has(t.key)) old.push(t); }
+        else if (t.state === 0 && t.last < frame) tiles.delete(t.key);
+      });
+      old.sort((a, b) => a.last - b.last);
+      for (let q = 0; q < old.length && nb > TB.cache; q++){ tiles.delete(old[q].key); nb--; }
+    }
+    stats.tiles = tiles.size;
+    return changed;
+  }
+  // 一開始：把第一個畫面需要的塊全部算好（還沒開始遊戲，不用分次）
+  function prime(camera){
+    for (let n = 0; n < 8; n++){ update(camera, 1e9); if (!pendingN && !cur) break; }
+    update(camera, 0); stats.maxSlice = 0; stats.maxStep = 0; stats.hist.length = 0;
+  }
+  function setEco(e){ eco = !!e; ring = TB.ring[eco ? 'eco' : 'hi']; sliceMs = TB.sliceMs[eco ? 'eco' : 'hi']; splitSet.clear(); }
+  function setShadow(on){ if (levels[0].mesh.castShadow !== on){ levels[0].mesh.castShadow = on; return true; } return false; }
+
+  /* ---------- 8. 水：海、河、湖、濕地淺水（整座島只有少數幾個網格） ---------- */
+  const seaNear = new THREE.Mesh(new THREE.RingGeometry(0.01, 700, 72, 20).rotateX(-Math.PI / 2), waterMat('#2C6F7B', 0.8, 0.22, { sea: true }));
+  seaNear.receiveShadow = true; seaNear.frustumCulled = false; group.add(seaNear);
+  const seaFar = new THREE.Mesh(new THREE.RingGeometry(690, 80000, 64, 1).rotateX(-Math.PI / 2), waterMat('#2C6F7B', 0.8, 0, { sea: true }));
+  seaFar.position.y = -0.02; seaFar.frustumCulled = false; group.add(seaFar);
+  const bedP = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000, 1, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#1E4850', roughness: 1 }));
+  bedP.position.y = -9.6; bedP.frustumCulled = false; group.add(bedP);
+  // 湖（含死火山口的湖）：不規則多邊形
+  const mkPoly = (cx, cz, lv, rf, extra, mat) => {
+    const pos = [], n = 40;
     for (let s = 0; s < n; s++){
-      const a0 = s / n * 6.283, a1 = (s + 1) / n * 6.283;
-      const p0 = [L.x + Math.cos(a0) * rr(a0), L.z + Math.sin(a0) * rr(a0)], p1 = [L.x + Math.cos(a1) * rr(a1), L.z + Math.sin(a1) * rr(a1)];
-      const m0 = [lerp(L.x, p0[0], 0.55), lerp(L.z, p0[1], 0.55)], m1 = [lerp(L.x, p1[0], 0.55), lerp(L.z, p1[1], 0.55)];
-      pos.push(L.x, L.lv, L.z, m1[0], L.lv, m1[1], m0[0], L.lv, m0[1]);
-      pos.push(m0[0], L.lv, m0[1], m1[0], L.lv, m1[1], p0[0], L.lv, p0[1]);
-      pos.push(p0[0], L.lv, p0[1], m1[0], L.lv, m1[1], p1[0], L.lv, p1[1]);
+      const a0 = s / n * 6.283, a1 = (s + 1) / n * 6.283, r0 = rf(a0) + extra, r1 = rf(a1) + extra;
+      pos.push(cx, lv, cz, cx + Math.cos(a1) * r1, lv, cz + Math.sin(a1) * r1, cx + Math.cos(a0) * r0, lv, cz + Math.sin(a0) * r0);
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
-    const lake = new THREE.Mesh(g, waterMat('#3E7F78', 0.85, 0.05)); lake.receiveShadow = true; group.add(lake);
-  }
-  // 河：沿著河道的一條水帶，水面跟著地勢往下
-  {
-    const pos = [], L2 = [], R2 = [];
-    for (let i = 0; i < riv.length; i++){
-      const a = riv[Math.max(0, i - 1)], b = riv[Math.min(riv.length - 1, i + 1)], dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
-      const p = riv[i], nx = -dz / l * p.w * 1.05, nz = dx / l * p.w * 1.05, y = p.lv + 0.03;
-      L2.push([p.x + nx, y, p.z + nz]); R2.push([p.x - nx, y, p.z - nz]);
-    }
-    for (let i = 0; i < riv.length - 1; i++){
-      const a = L2[i], b = R2[i], c = L2[i + 1], d = R2[i + 1];
-      pos.push(...a, ...c, ...b, ...b, ...c, ...d);
-    }
+    return g;
+  };
+  { const geos = lakes.map(l => mkPoly(l.x, l.z, l.lv, l.rf, 3));
+    const pos = []; geos.forEach(g => pos.push(...g.attributes.position.array));
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
-    const river = new THREE.Mesh(g, waterMat('#4A8A7E', 0.85, 0.04)); river.receiveShadow = true; group.add(river);
-  }
+    const m = new THREE.Mesh(g, waterMat('#3E7F78', 0.85, 0.05)); m.receiveShadow = true; group.add(m); }
+  // 濕地淺水：水面高 0.5，露出水面的泥地、草堆會從水裡冒出來；顏色比湖、河偏綠偏濁
+  { const g = mkPoly(S.x, S.z, 0.5, a => { const c = Math.cos(a), s = Math.sin(a), u = c * S.c - s * S.s, v = c * S.s + s * S.c; return 0.97 / Math.hypot(u / S.a, v / S.b); }, 0);
+    const m = new THREE.Mesh(g, waterMat('#5FA08F', 0.72, 0.03)); group.add(m); }
+  // 河：沿著河道的水帶，水面跟著地勢往下；陡的地方（瀑布）變白
+  { const pos = [], colr = [], base = C('#4A8A7E'), foam = C('#EAF3F0'), cc = new THREE.Color();
+    for (const pts of rivers){
+      const L2 = [], R2 = [], K = [];
+      for (let i = 0; i < pts.length; i++){
+        const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+        const p = pts[i], nx = -dz / l * p.w * 1.05, nz = dx / l * p.w * 1.05, y = p.lv + 0.03;
+        L2.push([p.x + nx, y, p.z + nz]); R2.push([p.x - nx, y, p.z - nz]);
+        K.push(sstep(0.12, 0.45, Math.abs(a.lv - b.lv) / l));
+      }
+      for (let i = 0; i < pts.length - 1; i++){
+        const a = L2[i], b = R2[i], c = L2[i + 1], d = R2[i + 1];
+        pos.push(...a, ...c, ...b, ...b, ...c, ...d);
+        const f0 = K[i], f1 = K[i + 1], c0 = cc.copy(base).lerp(foam, f0), r0 = [c0.r, c0.g, c0.b], c1 = cc.copy(base).lerp(foam, f1), r1 = [c1.r, c1.g, c1.b];
+        colr.push(...r0, ...r1, ...r0, ...r0, ...r1, ...r1);
+      }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3)); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, waterMat('#ffffff', 0.85, 0.04, { vc: true, fade: [900, 1700] })); m.receiveShadow = true; group.add(m); }
 
-  /* ---------- 火山：山頂冒煙、夜晚火山口微微發光 ---------- */
+  /* ---------- 9. 火山：山頂冒煙、夜晚火山口微微發光 ---------- */
   const crater = { x: V.x, y: hAt(V.x, V.z), z: V.z };
   const SMOKE = 30;
   const smokeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.3, flatShading: true, roughness: 1 });   // 煙自己帶一點亮度，看起來比較軟，不像石頭
@@ -330,15 +690,16 @@ function build(seed){
   smoke.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SMOKE * 3), 3);
   smoke.frustumCulled = false; smoke.userData.cat = 'fx'; group.add(smoke);
   const glow = new THREE.Mesh(new THREE.CircleGeometry(V.cr * 0.55, 8).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#3A2A22', emissive: '#C0602A', emissiveIntensity: 0, flatShading: true }));
-  glow.position.set(crater.x, crater.y + 0.4, crater.z); group.add(glow);
+  glow.position.set(crater.x, crater.y + 0.4, crater.z); glow.userData.cat = 'fx'; group.add(glow);
   const wdir = { x: Math.cos(ph), z: Math.sin(ph) };
   const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), cS0 = C('#8E8984'), cS1 = C('#E6E3DE'), cS = new THREE.Color();
   function tick(t, dt, night){
+    seaNear.position.set(Math.round(camX / 20) * 20, 0, Math.round(camZ / 20) * 20); seaFar.position.x = camX; seaFar.position.z = camZ;
     for (let k = 0; k < SMOKE; k++){
       const life = (t * 0.045 + k / SMOKE) % 1, rs = hash(k, 77, seed & 255);
-      const up = life * 55, drift = life * life * 45 + life * 6;
-      _p.set(crater.x + wdir.x * drift + Math.sin(k * 2.1 + t * 0.3) * 7 * life, crater.y + 4 + up, crater.z + wdir.z * drift + Math.cos(k * 1.7 + t * 0.25) * 7 * life);
-      const sc = (3.5 + life * 14) * (0.7 + rs * 0.6) * (life > 0.82 ? 1 - (life - 0.82) / 0.18 * 0.9 : 1) * Math.min(1, life * 8);
+      const up = life * 90, drift = life * life * 70 + life * 10;
+      _p.set(crater.x + wdir.x * drift + Math.sin(k * 2.1 + t * 0.3) * 10 * life, crater.y + 4 + up, crater.z + wdir.z * drift + Math.cos(k * 1.7 + t * 0.25) * 10 * life);
+      const sc = (5 + life * 24) * (0.7 + rs * 0.6) * (life > 0.82 ? 1 - (life - 0.82) / 0.18 * 0.9 : 1) * Math.min(1, life * 8);
       _e.set(rs * 6, life * 2 + rs, rs * 3); _q.setFromEuler(_e); _s.set(sc, sc * 0.8, sc);
       _m.compose(_p, _q, _s); smoke.setMatrixAt(k, _m);
       cS.copy(cS0).lerp(cS1, Math.min(1, life * 1.4)).multiplyScalar(1 - night * 0.7); smoke.setColorAt(k, cS);
@@ -347,18 +708,17 @@ function build(seed){
     glow.material.emissiveIntensity = night * (1.1 + 0.25 * Math.sin(t * 1.7));
     smokeMat.emissiveIntensity = 0.32 * (1 - night * 0.85);
   }
-
-  function waterAt(x, z){ const k = vk(x, z); return { t: WT[k], lv: WL[k] }; }
   function dispose(){
     group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   }
-  group.userData.cat = 'terrain';
+  // 全島（含小島）最遠到哪裡：全島總覽用
+  let ext = RM * 1.2; for (const s of islets) ext = Math.max(ext, Math.hypot(s.x, s.z) + s.r * 1.3);
+  setEco(false);
   return {
-    seed, R: RAD, SIZE, CELL, N, HALF, CH, CC, H, WT, WL, ZN, WD, group, chunks,
-    feat: { M, V, P, L, river: riv, crater },
-    hAt,
-    surfAt: (x, z) => { const w = waterAt(x, z); return Math.max(hAt(x, z), w.t ? w.lv : 0); },
-    waterAt, waterDist: (x, z) => WD[vk(x, z)], zone: (x, z) => ZN[vk(x, z)], slope: (x, z) => slopeK(vk(x, z)), forest,
+    seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, group, levels, stats, F,
+    feat: { ridge, V, D, T, S, G, plains, lakes, rivers, crater, lag, islets, RM },
+    hAt, surfAt, waterAt, waterDist, zone, slope, forest,
+    update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
     tick, dispose
   };
 }

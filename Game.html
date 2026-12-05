@@ -69,7 +69,7 @@ renderer.shadowMap.autoUpdate = false;   // 陰影快取：只在鏡頭移動、
 renderer.toneMapping = THREE.ACESFilmicToneMapping;   // 電影感調色（和三角龍預覽檔一樣）
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xBCD6E2, 200, 600);   // 霧的遠近跟著鏡頭距離調整（updateCamera）
-const camera = new THREE.PerspectiveCamera(40, 1, 1, 3000);
+const camera = new THREE.PerspectiveCamera(40, 1, 1, 6000);   // 遠平面跟著鏡頭距離調整（updateCamera）
 const hemi = new THREE.HemisphereLight(0xDCEBFF, 0x5E5034, 1.0);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xFFF6E6, 3.0);
@@ -90,6 +90,7 @@ function applyGfx(){
     sun.shadow.mapSize.set(ms, ms);
     if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
+  if (W) W.setEco(!hi);
   if (PL){ PL.setEco(!hi); PL.update(camera.position, true); }
   resize(); shDirty = true;
 }
@@ -108,12 +109,13 @@ function buildIsland(seed){
   if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
   W = PK.island.build(seed); scene.add(W.group);
-  PL = PK.plants.build(W, { eco: SET.gfx === 'eco' }); scene.add(PL.group);
+  W.setEco(SET.gfx === 'eco');
+  // 植物：大島第 1 批先不種（第 2 批改成「鏡頭附近的區塊才種」再接回），所以 PL 先是空的
   cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
-  updateCamera(); PL.update(camera.position, true);
+  updateCamera(); W.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
 }
-const islandR = () => W ? W.R : 185;
+const islandR = () => W ? W.R : 2000;
 
 /* ================= 時間與光線 =================
    光線跟著遊戲時間走；☰ 選單的「畫面時間」可以暫時固定光線（只改畫面，不改存檔裡的時間）。 */
@@ -125,11 +127,11 @@ let lightSt = SKY.apply(720);
    觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。
    鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
 const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null };
-const PITCH_MIN = 0.22, PITCH_MAX = 1.42, DIST_MIN = 10, DIST_MAX = 900;
+const PITCH_MIN = 0.22, PITCH_MAX = 1.42, DIST_MIN = 10, DIST_MAX = 16000;
 function clampCam(){
   cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
   cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX);
-  const r = Math.hypot(cam.tx, cam.tz), lim = islandR() * 1.15;
+  const r = Math.hypot(cam.tx, cam.tz), lim = islandR() * 1.1;
   if (r > lim){ cam.tx *= lim / r; cam.tz *= lim / r; }
 }
 function updateCamera(){
@@ -141,16 +143,17 @@ function updateCamera(){
   if (W){ const g = W.surfAt(px, pz) + 3; if (py < g) py = g; }   // 不鑽進山裡、水裡
   camera.position.set(px, py, pz);
   camera.lookAt(cam.tx, cam.ty, cam.tz);
-  const nr = clamp(cam.dist * 0.02, 0.5, 8);
-  if (Math.abs(camera.near - nr) > nr * 0.05){ camera.near = nr; camera.updateProjectionMatrix(); }
+  // 鏡頭很遠時近平面、遠平面跟著放大（近平面太小遠處地形會閃爍）
+  const nr = clamp(cam.dist * 0.02, 0.5, 250), fr = clamp(cam.dist * 2.2 + 4000, 6000, 40000);
+  if (Math.abs(camera.near - nr) > nr * 0.05 || Math.abs(camera.far - fr) > fr * 0.05){ camera.near = nr; camera.far = fr; camera.updateProjectionMatrix(); }
   camera.updateMatrixWorld();
   const fk = lightSt ? lightSt.fk : 1;
-  scene.fog.near = Math.max(60, cam.dist * 0.9) * fk; scene.fog.far = Math.max(250, cam.dist * 2.8) * fk;
+  scene.fog.near = Math.max(120, cam.dist * 0.9) * fk; scene.fog.far = Math.max(900, cam.dist * 3.2) * fk;
 }
 // 全島總覽的距離：直式手機畫面比較窄，要拉遠一點才放得下整座島
 function overDist(){
   const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * Math.max(0.3, vw / Math.max(1, vh));
-  return clamp(islandR() * 1.08 / Math.min(tv * 1.25, th), 150, DIST_MAX);
+  return clamp(islandR() * 1.08 / Math.min(tv * 1.25, th), 150, DIST_MAX);   // 大島：直式手機要拉到約 1 萬多公尺才放得下全島（含小島）
 }
 function overview(now){
   const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.68 };
@@ -159,7 +162,7 @@ function overview(now){
 }
 function camAnimTick(dt){
   const a = cam.anim; if (!a) return;
-  a.t = Math.min(1, a.t + dt / 0.8);
+  a.t = Math.min(1, a.t + dt / (a.dur || 0.8));
   const k = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2;
   for (const key in a.to) cam[key] = a.from[key] + (a.to[key] - a.from[key]) * k;
   if (a.t >= 1) cam.anim = null;
@@ -180,12 +183,37 @@ function anchorTo(wp, px, py){
   cam.tx += wp.x - g.x; cam.tz += wp.z - g.z; clampCam();
 }
 const pointers = new Map();
-let gesture = null;
+let gesture = null, tap = null;
+// 點一下就飛過去：鏡頭很遠時，點地面任何地方，鏡頭平順飛到那裡並拉近（沿著視線一步步找地面，不用地形網格做碰撞）
+const FLY_FROM = 400;
+function pickGround(px, py){
+  updateCamera();
+  _ndc.set(px / vw * 2 - 1, -(py / vh) * 2 + 1); _ray.setFromCamera(_ndc, camera);
+  const o = _ray.ray.origin, d = _ray.ray.direction;
+  let t = o.y > 320 && d.y < 0 ? (o.y - 320) / -d.y : 0, prev = t;   // 先直接走到最高的山頂高度，再慢慢找
+  for (let i = 0; i < 700; i++){
+    const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t, sf = W.surfAt(x, z);
+    if (y < sf){
+      let a = prev, b = t;   // 二分法找出交點
+      for (let q = 0; q < 14; q++){ const m = (a + b) / 2; if (o.y + d.y * m < W.surfAt(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
+      return { x: o.x + d.x * b, z: o.z + d.z * b };
+    }
+    if (Math.abs(x) > 3500 && (x * d.x) > 0 || Math.abs(z) > 3500 && (z * d.z) > 0) return null;   // 已經飛出世界外
+    prev = t; t += clamp((y - sf) * 0.3, 3, 120);
+  }
+  return null;
+}
+function flyTo(p){
+  const lim = islandR() * 1.1, r = Math.hypot(p.x, p.z), k = r > lim ? lim / r : 1, x = p.x * k, z = p.z * k;
+  const far = Math.hypot(x - cam.tx, z - cam.tz);
+  cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to: { tx: x, tz: z, dist: 160, yaw: cam.yaw, pitch: 0.62 }, t: 0, dur: clamp(0.9 + far / 2500, 0.9, 2.2) };
+}
 const two = () => { const [a, b] = [...pointers.values()]; return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) }; };
 cv.addEventListener('pointerdown', e => {
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   cam.anim = null; closeMenu();
+  tap = pointers.size === 1 && !(e.pointerType === 'mouse' && (e.button !== 0 || e.shiftKey)) ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
   if (e.pointerType === 'mouse'){
     const pan = e.button === 2 || e.button === 1 || e.shiftKey;
     gesture = pan ? { mode: 'pan', anchor: groundAt(e.clientX, e.clientY) } : { mode: 'orbit', lx: e.clientX, ly: e.clientY };
@@ -198,6 +226,7 @@ cv.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   const g = gesture; if (!g) return;
+  if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
   if (g.mode === 'orbit'){
     cam.yaw -= (e.clientX - g.lx) * 0.006; cam.pitch += (e.clientY - g.ly) * 0.005;
     g.lx = e.clientX; g.ly = e.clientY; clampCam();
@@ -214,6 +243,10 @@ cv.addEventListener('pointermove', e => {
 });
 function endPointer(e){
   if (!pointers.has(e.pointerId)) return;
+  if (tap && e.type === 'pointerup' && pointers.size === 1 && performance.now() - tap.t < 450 && cam.dist > FLY_FROM && W && modal.hidden){
+    const p = pickGround(tap.x, tap.y); if (p) flyTo(p);
+  }
+  tap = null;
   pointers.delete(e.pointerId);
   if (pointers.size === 0) gesture = null;
   else if (pointers.size === 1){ const [p] = [...pointers.values()]; gesture = { mode: 'orbit', lx: p.x, ly: p.y }; }   // 放開一指：從剩下那指重新起算，不會跳
@@ -1138,6 +1171,7 @@ function frame(now){
   camAnimTick(dt);
   updateCamera();
   SKY.follow(camera);
+  if (W){ if (W.setShadow(cam.dist < PK.budget.terrain.shadowDist)) shDirty = true; if (W.update(camera, W.sliceMs())) shDirty = true; }
   if (PL && PL.update(camera.position)) shDirty = true;
   shadowTick();
   renderer.render(scene, camera);
