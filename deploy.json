@@ -1,5 +1,5 @@
 {
   "說明": "GitHub Pages 版遊戲要連的後端（Apps Script 網頁應用程式的 /exec 網址）。部署 ID 不是金鑰，可以公開。",
   "prodApi": "https://script.google.com/macros/s/AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F/exec",
-  "testApi": ""
+  "testApi": "https://script.google.com/macros/s/AKfycbygfHEPeqqYtYvrsCv_D2m9E1Z09CEJRhEGIsvIHlXydreqhWEP43qLufvYuwMbbY6m/exec"
 }
