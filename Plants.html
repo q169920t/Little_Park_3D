@@ -418,7 +418,7 @@ function build(W, opt){
   // 回傳 true＝畫面內容變了（影子要重畫）。maxD：只種離鏡頭這麼近的（開場先種腳下用）
   function update(camera, budgetMs, maxD, force){
     frame++; _cam = camera;
-    const cp = camera.position, G = PB.gen[eco ? 'eco' : 'hi'], LD = B.lod[eco ? 'eco' : 'hi'], dy = Math.max(0, cp.y - 30);
+    const cp = camera.position, G = PB.gen[eco ? 'eco' : 'hi'], LD = B.lod[eco ? 'eco' : 'hi'], dy = Math.max(0, cp.y - W.hAt(cp.x, cp.z));   // 鏡頭離腳下地面多高（不是離海平面）
     const ci = Math.floor((cp.x + HALF) / CHK), cj = Math.floor((cp.z + HALF) / CHK), rc = Math.ceil(G.trees / CHK) + 1;
     const list = [], todo = [];
     for (let j = Math.max(0, cj - rc); j <= Math.min(NC - 1, cj + rc); j++) for (let i = Math.max(0, ci - rc); i <= Math.min(NC - 1, ci + rc); i++){
@@ -460,7 +460,7 @@ function build(W, opt){
   const _o = { n: 0 };
   function rebuild(list){
     let nf = 0;
-    const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'], dy = Math.max(0, cp.y - 30), dy2 = dy * dy;
+    const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'];
     const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground;
     for (const K of kinds){
       let nn = 0, nm_ = 0;
@@ -478,7 +478,7 @@ function build(W, opt){
         const M = C.m, per = ground ? gr2 : nr2;
         for (let q = 0; q < C.n; q++){
           if (cut < 1 && (q * 7) % 20 >= 11) continue;
-          const dx = M[q * 16 + 12] - cp.x, dz = M[q * 16 + 14] - cp.z, d2 = dx * dx + dz * dz + dy2;
+          const dx = M[q * 16 + 12] - cp.x, dz = M[q * 16 + 14] - cp.z, dh = Math.max(0, cp.y - M[q * 16 + 13]), d2 = dx * dx + dz * dz + dh * dh;   // 用這棵樹自己的高度算離鏡頭多遠（山頂不會一律當成很遠）
           let ms, o;
           if (d2 < per){ ms = K.nearM; o = nn; }
           else if (ground) continue;
