@@ -413,11 +413,11 @@ function build(W, opt){
   }
 
   /* ---------- 每格畫面：決定要種哪些塊、補種、換上去 ---------- */
-  const lod = [];
+  const lod = []; let _cam = null;
   function cmp(a, b){ return a.d - b.d; }
   // 回傳 true＝畫面內容變了（影子要重畫）。maxD：只種離鏡頭這麼近的（開場先種腳下用）
   function update(camera, budgetMs, maxD, force){
-    frame++;
+    frame++; _cam = camera;
     const cp = camera.position, G = PB.gen[eco ? 'eco' : 'hi'], LD = B.lod[eco ? 'eco' : 'hi'], dy = Math.max(0, cp.y - 30);
     const ci = Math.floor((cp.x + HALF) / CHK), cj = Math.floor((cp.z + HALF) / CHK), rc = Math.ceil(G.trees / CHK) + 1;
     const list = [], todo = [];
@@ -445,7 +445,7 @@ function build(W, opt){
     if (did){ const sp = performance.now() - t0; if (sp > stats.maxSlice) stats.maxSlice = sp; if (stats.hist.length < 4000) stats.hist.push(sp); }
     // 有變才重新整理（種好一段、換了細節級別）；最多每 3 格一次，避免拖動時一直搬資料
     let s = ''; for (const c of list) s += c.key + ':' + c.lod + c.done + ';';
-    s += eco ? 'e' : 'h';
+    s += (eco ? 'e' : 'h') + Math.floor(cp.x / 8) + ',' + Math.floor(cp.z / 8) + ',' + Math.floor(dy / 8);
     let changed = false;
     if ((s !== sig && frame - lastRebuild >= 3) || force){ sig = s; lastRebuild = frame; rebuild(list); changed = true; }
     // 太遠、太久沒用的丟掉
@@ -460,26 +460,35 @@ function build(W, opt){
   const _o = { n: 0 };
   function rebuild(list){
     let nf = 0;
+    const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'], dy = Math.max(0, cp.y - 30), dy2 = dy * dy;
+    const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground;
     for (const K of kinds){
       let nn = 0, nm_ = 0;
-      const cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage;
+      const cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage, ground = K.layer === 'ground';
       for (const c of list){
         if (c.done < st) continue;
         const S = c.st[st]; if (!S) continue; const C = S[K.key]; if (!C) continue;
         let L = c.lod; if (eco && K.crowns && L === 1) L = 0;   // 省電：中級的樹直接畫成遠處的樹冠剪影
-        const put = (ms, o) => {
-          let n = C.n; if (o + n > K.cap){ n = K.cap - o; if (!warned){ warned = true; console.warn('[植物] 網格容量不夠，超過的丟掉：', K.key); } }
-          if (n <= 0) return 0;
-          if (cut >= 1){ for (const m of ms){ m.instanceMatrix.array.set(C.m.subarray(0, n * 16), o * 16); m.instanceColor.array.set(C.c.subarray(0, n * 3), o * 3); m.geometry.attributes.iVar.array.set(C.v.subarray(0, n), o); } return n; }
-          let w = 0;   // 省電：每 20 棵留 11 棵（平均分散，不是只留一半區域）
-          for (let q = 0; q < n; q++){ if ((q * 7) % 20 >= 11) continue; for (const m of ms){ m.instanceMatrix.array.set(C.m.subarray(q * 16, q * 16 + 16), (o + w) * 16); m.instanceColor.array.set(C.c.subarray(q * 3, q * 3 + 3), (o + w) * 3); m.geometry.attributes.iVar.array[o + w] = C.v[q]; } w++; }
-          return w;
-        };
-        if (K.layer === 'ground'){ if (L === 3) nn += put(K.nearM, nn); continue; }
-        if (L >= 2) nn += put(K.nearM, nn);
-        else if (L === 1 && K.midM) nm_ += put(K.midM, nm_);
-        else if (L === 0 && K.crowns){
+        if (L === 0 && K.crowns){
           const n = Math.min(C.n, PB.cap.far - nf); if (n > 0){ far.instanceMatrix.array.set(C.f.subarray(0, n * 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(0, n * 3), nf * 3); nf += n; }
+          continue;
+        }
+        if (L === 0 || (L === 1 && !K.midM)) continue;
+        // 每一棵自己看離鏡頭多遠決定用哪一級（整塊 80 公尺一起決定會讓鏡頭站的那塊全用最細的）
+        const M = C.m, per = ground ? gr2 : nr2;
+        for (let q = 0; q < C.n; q++){
+          if (cut < 1 && (q * 7) % 20 >= 11) continue;
+          const dx = M[q * 16 + 12] - cp.x, dz = M[q * 16 + 14] - cp.z, d2 = dx * dx + dz * dz + dy2;
+          let ms, o;
+          if (d2 < per){ ms = K.nearM; o = nn; }
+          else if (ground) continue;
+          else if (d2 < md2 && K.midM && !(eco && K.crowns)){ ms = K.midM; o = nm_; }
+          else if (K.crowns){ if (nf < PB.cap.far){ far.instanceMatrix.array.set(C.f.subarray(q * 16, q * 16 + 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(q * 3, q * 3 + 3), nf * 3); nf++; } continue; }
+          else if (K.midM){ ms = K.midM; o = nm_; }
+          else continue;
+          if (o >= K.cap){ if (!warned){ warned = true; console.warn('[植物] 網格容量不夠，超過的丟掉：', K.key); } continue; }
+          for (const m of ms){ m.instanceMatrix.array.set(M.subarray(q * 16, q * 16 + 16), o * 16); m.instanceColor.array.set(C.c.subarray(q * 3, q * 3 + 3), o * 3); m.geometry.attributes.iVar.array[o] = C.v[q]; }
+          if (ms === K.nearM) nn++; else nm_++;
         }
       }
       const up = (ms, n) => { if (!ms) return; for (const m of ms){ m.count = n; m.visible = n > 0; m.instanceMatrix.updateRange.offset = 0; m.instanceMatrix.updateRange.count = n * 16; m.instanceColor.updateRange.offset = 0; m.instanceColor.updateRange.count = n * 3; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; m.geometry.attributes.iVar.needsUpdate = true; } };
