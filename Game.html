@@ -91,7 +91,7 @@ function applyGfx(){
     if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
   if (W) W.setEco(!hi);
-  if (PL){ PL.setEco(!hi); PL.update(camera.position, true); }
+  if (PL) PL.setEco(!hi);
   resize(); shDirty = true;
 }
 function resize(){
@@ -110,9 +110,9 @@ function buildIsland(seed){
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
   W = PK.island.build(seed); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
-  // 植物：大島第 1 批先不種（第 2 批改成「鏡頭附近的區塊才種」再接回），所以 PL 先是空的
+  PL = PK.plants.build(W, { eco: SET.gfx === 'eco' }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
-  updateCamera(); W.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
+  updateCamera(); W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
 }
 const islandR = () => W ? W.R : 2000;
@@ -1171,8 +1171,12 @@ function frame(now){
   camAnimTick(dt);
   updateCamera();
   SKY.follow(camera);
-  if (W){ if (W.setShadow(cam.dist < PK.budget.terrain.shadowDist)) shDirty = true; if (W.update(camera, W.sliceMs())) shDirty = true; }
-  if (PL && PL.update(camera.position)) shDirty = true;
+  // 補地形塊和種植物共用每格畫面的時間（先補地形，剩下的給植物，植物至少留 1.2 毫秒）
+  if (W){
+    if (W.setShadow(cam.dist < PK.budget.terrain.shadowDist)) shDirty = true;
+    const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
+    if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
+  }
   shadowTick();
   renderer.render(scene, camera);
   fpsN++; triMax = Math.max(triMax, renderer.info.render.triangles);

@@ -53,7 +53,7 @@ PK.budget = {
   // 單件物件面數預算 [近, 中, 遠]
   unit: { tree: [120, 60, 20], shrub: [40, 15, 0] },
   // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
-  lod: { hi: { near: 62, mid: 180, ground: 52 }, eco: { near: 40, mid: 115, ground: 35 } },
+  lod: { hi: { near: 40, mid: 120, ground: 38 }, eco: { near: 28, mid: 80, ground: 26 } },
   // 大島地形（第 1 批）：5 層（2.5／5／10／20／40 公尺一格），離鏡頭「實際位置」多遠換成下一層較粗的；全部從這裡讀
   terrain: {
     world: 5120,                 // 世界邊長（公尺）
@@ -62,7 +62,16 @@ PK.budget = {
     sliceMs: { hi: 4, eco: 4 },  // 每格畫面最多花多少毫秒補地形塊（電腦量時約 2 毫秒）
     cache: 170,                  // 最多留幾塊算好的地形（太久沒用的丟掉，再用到會重算，結果一樣）
     slots: 48,                   // 每層同時畫最多幾塊
-    shadowDist: 380              // 鏡頭距離超過這個就關掉影子
+    shadowDist: 380,             // 鏡頭距離超過這個就關掉影子
+    canopy: 8                    // 遠處（10 公尺一格以上的粗層）森林的樹冠起伏高度（公尺），做進地形網格，不增加繪製次數
+  },
+  // 大島植物（第 2 批）：鏡頭附近的區塊才種；每一塊的亂數由 seed＋塊座標算出，種好的留著、太遠的丟掉
+  plants: {
+    chunk: 80,                   // 一塊 80×80 公尺（和最細一層地形塊對齊）
+    // 離鏡頭多近才種：trees＝樹（近、中、遠三級都是從這裡來）、low＝巨型蕨類／灌木／蘆葦／水草、ground＝草／苔蘚／落葉
+    gen: { hi: { trees: 480, low: 200, ground: 90 }, eco: { trees: 320, low: 130, ground: 55 } },
+    cache: 150,                  // 最多留幾塊種好的資料
+    cap: { tall: 2500, mid: 3500, low: 3500, ground: 5000, water: 2000, far: 25000 }   // 每個網格最多畫幾棵（超過會丟掉並在主控台警告）
   }
 };
 PK.wind = { value: 0 };   // 植物、水面搖動用的時間（主迴圈每幀更新）
@@ -451,6 +460,16 @@ function build(seed){
     for (const l of lakes){ const dx = x - l.x, dz = z - l.z; m = Math.min(m, Math.max(0, Math.hypot(dx, dz) - l.rf(Math.atan2(dz, dx)))); }
     return m;
   }
+  // 給植物用的快速查詢（呼叫端已經有高度 h、坡度 sl）：一次回傳水、地帶、離水距離、森林密度、是不是小島
+  function info(x, z, h, sl, o){
+    wInfo(x, z, h); const wt = _wt, wl = _wl, rdc = _rd, rwc = _rw;
+    const cl = mBil(CL, x, z);
+    o.wt = wt; o.wl = wl; o.zn = zoneOf(x, z, h, sl, cl, wt); o.f = forest(x, z);
+    let wd = rdc < 1e3 ? Math.max(0, rdc - rwc) : 1e9;
+    for (const l of lakes){ const dx = x - l.x, dz = z - l.z; if (dx > l.r * 3 || dx < -l.r * 3 || dz > l.r * 3 || dz < -l.r * 3) continue; wd = Math.min(wd, Math.max(0, Math.hypot(dx, dz) - l.rf(Math.atan2(dz, dx)))); }
+    o.wd = wd; landV(x, z); o.isl = _isl !== null;
+    return o;
+  }
   function zone(x, z){ const h = hAt(x, z); wInfo(x, z, h); const wt = _wt; return zoneOf(x, z, h, slope(x, z), mBil(CL, x, z), wt); }
 
   /* ---------- 7. 地形塊：5 層四分樹、用到才算、分幾次算 ---------- */
@@ -482,14 +501,29 @@ function build(seed){
       for (let i = 0; i < M; i++) hs[j * M + i] = F(x0 + i * cs, z0 + j * cs);
       if ((j & 1) === 1) yield;
     }
+    // 遠處森林（10 公尺一格以上）：森林越密，地形網格往上鼓起一層簡化的樹冠起伏（只影響畫面，hAt 不變；植物範圍內不用）
+    let hp = hs;
+    if (k >= 2){
+      hp = new Float32Array(hs); const gi0 = t.i * NT, gj0 = t.j * NT, amp = TB.canopy;
+      for (let j = 0; j < M; j++){
+        for (let i = 0; i < M; i++){
+          const q = j * M + i, h = hs[q]; if (h < 1.2) continue;
+          const x = x0 + i * cs, z = z0 + j * cs, f = forest(x, z); if (f < 0.3) continue;
+          wInfo(x, z, h); if (_wt) continue;
+          hp[q] = h + sstep(0.3, 0.7, f) * amp * (0.55 + 0.45 * hash(gi0 + i, gj0 + j, 77));
+        }
+        if ((j & 3) === 3) yield;
+      }
+    }
     const pos = new Float32Array(FPT), cl = new Float32Array(FPT), cc = new Float32Array(NT * NT * 3);
     let p = 0, ymin = 1e9, ymax = -1e9;
     const gi0 = t.i * NT, gj0 = t.j * NT;
     const push = (x, y, z, r, g, b) => { pos[p] = x; pos[p + 1] = y; pos[p + 2] = z; cl[p] = r; cl[p + 1] = g; cl[p + 2] = b; p += 3; };
     for (let j = 0; j < NT; j++){
       for (let i = 0; i < NT; i++){
-        const h00 = hs[j * M + i], h10 = hs[j * M + i + 1], h01 = hs[(j + 1) * M + i], h11 = hs[(j + 1) * M + i + 1];
-        const hc = (h00 + h10 + h01 + h11) * 0.25, hs_ = (Math.max(h00, h10, h01, h11) - Math.min(h00, h10, h01, h11)) / cs;
+        const q0 = j * M + i, a00 = hs[q0], a10 = hs[q0 + 1], a01 = hs[q0 + M], a11 = hs[q0 + M + 1];
+        const h00 = hp[q0], h10 = hp[q0 + 1], h01 = hp[q0 + M], h11 = hp[q0 + M + 1];
+        const hc = (a00 + a10 + a01 + a11) * 0.25, hs_ = (Math.max(a00, a10, a01, a11) - Math.min(a00, a10, a01, a11)) / cs;
         const gi = gi0 + i, gj = gj0 + j, kk = gj * 4096 + gi;
         const c = cellCol(x0 + (i + 0.5) * cs, z0 + (j + 0.5) * cs, hc, hs_, cs, kk);
         const cr = c.r, cg = c.g, cb = c.b, o = (j * NT + i) * 3; cc[o] = cr; cc[o + 1] = cg; cc[o + 2] = cb;
@@ -515,15 +549,15 @@ function build(seed){
     };
     for (let i = 0; i < NT; i++){
       const xa = x0 + i * cs, xb = xa + cs, zN = z0, zS = z0 + NT * cs;
-      skirt(xa, hs[i], zN, xb, hs[i + 1], zN, i * 3);
-      skirt(xa, hs[NT * M + i], zS, xb, hs[NT * M + i + 1], zS, ((NT - 1) * NT + i) * 3);
+      skirt(xa, hp[i], zN, xb, hp[i + 1], zN, i * 3);
+      skirt(xa, hp[NT * M + i], zS, xb, hp[NT * M + i + 1], zS, ((NT - 1) * NT + i) * 3);
     }
     for (let j = 0; j < NT; j++){
       const za = z0 + j * cs, zb = za + cs, xW = x0, xE = x0 + NT * cs;
-      skirt(xW, hs[j * M], za, xW, hs[(j + 1) * M], zb, j * NT * 3);
-      skirt(xE, hs[j * M + NT], za, xE, hs[(j + 1) * M + NT], zb, (j * NT + NT - 1) * 3);
+      skirt(xW, hp[j * M], za, xW, hp[(j + 1) * M], zb, j * NT * 3);
+      skirt(xE, hp[j * M + NT], za, xE, hp[(j + 1) * M + NT], zb, (j * NT + NT - 1) * 3);
     }
-    for (let q = 1; q < hs.length; q++){ if (hs[q] < ymin) ymin = hs[q]; if (hs[q] > ymax) ymax = hs[q]; }
+    for (let q = 1; q < hp.length; q++){ if (hp[q] < ymin) ymin = hp[q]; if (hp[q] > ymax) ymax = hp[q]; }
     t.pos = pos; t.cl = cl; t.ymin = ymin; t.ymax = ymax;
   }
 
@@ -717,7 +751,7 @@ function build(seed){
   return {
     seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, group, levels, stats, F,
     feat: { ridge, V, D, T, S, G, plains, lakes, rivers, crater, lag, islets, RM },
-    hAt, surfAt, waterAt, waterDist, zone, slope, forest,
+    hAt, surfAt, waterAt, waterDist, zone, slope, forest, info,
     update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
     tick, dispose
   };
