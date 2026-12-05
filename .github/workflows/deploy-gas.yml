@@ -70,6 +70,7 @@ jobs:
             echo "後端沒改，測試後端不用更新。"
           fi
           URL="https://script.google.com/macros/s/$TEST_ID/exec"
+          echo "測試後端網址：$URL"
           {
             echo "### 測試後端"
             echo "網址：\`$URL\`"
