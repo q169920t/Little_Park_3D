@@ -27,6 +27,27 @@ function include_(name) {
   return HtmlService.createHtmlOutputFromFile(name).getContent();
 }
 
+/* ---------- 對外窗口：GitHub Pages 上的遊戲用網路呼叫這裡 ----------
+ * 前端送 {fn: 'apiXxx', args: [...]}，回 {ok: true, v: 結果} 或 {ok: false, e: '錯誤代碼'}。
+ * 只開放下面白名單裡的函式，和舊網址用 google.script.run 能呼叫的完全一樣，沒有多開放任何東西。 */
+const API_ = {
+  apiPlayers, apiInviteOk, apiCreate, apiLogin, apiLoad, apiOpen, apiCheck, apiSave, apiBackup,
+  apiListBackups, apiRestore, apiRename, apiAdminStatus, apiAdminSetup, apiAdminLogin, apiAdminData,
+  apiAdminNewInvite, apiAdminDelete
+};
+function doPost(e) {
+  let out;
+  try {
+    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const fn = Object.prototype.hasOwnProperty.call(API_, req.fn) ? API_[req.fn] : null;
+    if (!fn) throw new Error('NOAPI');
+    out = { ok: true, v: fn.apply(null, Array.isArray(req.args) ? req.args : []) };
+  } catch (err) {
+    out = { ok: false, e: String((err && err.message) || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
 /* ---------- 前端呼叫的 API ---------- */
 function apiPlayers() {
   return players_().map(brief_);

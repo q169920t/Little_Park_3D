@@ -1,6 +1,6 @@
 # 小園長 3D — 專案說明書
 
-家庭用的 3D 恐龍公園經營遊戲，跑在 Google Apps Script 網頁應用程式上，用 clasp 同步。
+家庭用的 3D 恐龍公園經營遊戲。遊戲畫面放在 **GitHub Pages**；登入、存檔等後端跑在 Google Apps Script 網頁應用程式上，用 clasp 同步（2026-12-05 搬家，見 `specs/20261205小園長_搬到GitHubPages.md`）。
 後端與框架沿用「小市長 3D」（`q169920t/Little_Mayor_3D`），但兩個遊戲**完全分開**：不同的 GitHub 倉庫、Apps Script 專案、網址、雲端硬碟存檔資料夾。小園長出問題不能影響家人的小市長城市；**不得修改小市長倉庫的任何檔案**。
 
 ## 使用者
@@ -13,15 +13,24 @@
 - `Index.html` → 依序載入 `Head.html`（樣式、HUD 外框）、`Three.html`（Three.js r158，和小市長同一份）、`Island.html`（地形、水、火山煙；也放共用小工具 `PK.util`）、`Trees.html`（樹木：使用者提供的熱帶與侏羅紀樹種原型）、`Plants.html`（把樹木和低矮植物種到島上）、`Sky.html`（時間、光影、天空）、`Game.html`（框架：登入、存檔、選單、鏡頭、主迴圈）。
 - 各檔案共用全域物件 `window.PK`（`PK.island`、`PK.trees`、`PK.plants`、`PK.sky`、`PK.util`、`PK.wind`）。
 - `Trees.html` 前半段是從原型（https://claude.ai/artifact/WmxzSMPF2BuYaVvZDMb3sb ，「小市長 熱帶與侏羅紀樹種」）直接搬來的程式，只改了 three.js r128 → r158 的顏色寫法；要改樹的外觀時優先改原型那邊的參數，後半段是小園長加的「烘成遊戲網格」。
+- `程式碼.js` 的 `doPost` 是 GitHub Pages 版呼叫後端的對外窗口，只開放白名單 `API_` 裡的函式。**新增給前端用的 `api…` 函式時，要同時加進 `API_`**，否則 GitHub Pages 版會收到 `NOAPI`。
+- `Game.html` 的 `gs()` 兩用：在 Apps Script 裡用 `google.script.run`，在 GitHub Pages 上用 `fetch` 呼叫 `PK_CFG.api`。
+- `tools/build.mjs`：把 `Index.html` 和各個 .html 接成 GitHub Pages 用的單一 `index.html`，並寫入後端網址（`PK_CFG`）。本機試：`node tools/build.mjs --src . --out _site/test --api <後端 /exec 網址> --env test`。
+- `deploy.json`：GitHub Pages 正式版／測試版要連的後端網址（部署 ID 不是金鑰）。
 - `appsscript.json`：專案設定（台北時區、V8、執行身分我、任何人可存取）。`.clasp.json`：clasp 對應的雲端專案，不要動。
 - `specs/`：規格檔（`.md`）與預覽檔（`.html`），**不上傳到 Apps Script**（`.claspignore` 已排除）。
 - `更新紀錄.md`：每輪「這次改了什麼」的累積紀錄，最新的寫在最上面。
 
 ## 網址
-- **測試網址**（@HEAD，推送後立即生效，需用專案擁有者＝專用帳號登入才能開）：
-  https://script.google.com/macros/s/AKfycbw-yl2t3nDm3TkFlH-Tkt-uSz4FLLkrVQAlgKtx_C8/dev
-- **正式網址**（家人用，部署 ID `AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F`）：
-  https://script.google.com/macros/s/AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F/exec
+- **測試網址**（GitHub Pages，`main` 推送後約 1–2 分鐘生效，不用登入 Google）：
+  https://q169920t.github.io/Little_Park_3D/test/
+  - 連的是「測試後端」部署（說明文字「測試後端」，網址記在 `deploy.json` 的 `testApi`），`程式碼.js` 或 `appsscript.json` 有改時由 GitHub Actions 自動更新。
+- **正式網址**（家人用，GitHub Pages，內容是最新的 `v N` 標籤）：
+  https://q169920t.github.io/Little_Park_3D/
+  - 連的是正式部署 `AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F`。
+- 舊網址（Apps Script 直接開的畫面）仍可用，當備援：
+  - 舊測試網址（@HEAD，需用專用帳號登入）：https://script.google.com/macros/s/AKfycbw-yl2t3nDm3TkFlH-Tkt-uSz4FLLkrVQAlgKtx_C8/dev
+  - 舊正式網址：https://script.google.com/macros/s/AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F/exec
 
 ## 專用帳號
 - Apps Script 專案的擁有者是自動推送用的專用 Google 帳號（和小市長同一個）。
@@ -31,7 +40,7 @@
 1. 使用者在 Chat 討論新功能，產出 `specs/○○.md` 規格檔和預覽檔。
 2. 使用者說「請讀 specs/○○.md，先提出計畫」：
    - 先讀規格與相關程式碼，用白話提出計畫（要改哪些地方、對家人存檔有沒有影響），**等使用者同意才動手**。
-   - 實作 → `git commit`（中文說明）→ `git push`（GitHub）→ 推到測試網址（`main` 更新後 GitHub Actions 自動 `clasp push`，或本機 `clasp push`）→ 給使用者測試網址。
+   - 實作 → `git commit`（中文說明）→ `git push`（GitHub）→ `main` 更新後 GitHub Actions 自動更新測試網址（GitHub Pages `/test/`、測試後端、舊 `/dev`）→ 給使用者測試網址。
 3. 使用者用 iPhone / iPad 開測試網址試玩；有問題就修正，每次修正都 commit、push、推到測試網址。
 4. 使用者說「發布正式版」時才發布，**沒有這句話絕不更新正式網址**：
    ```
@@ -40,12 +49,13 @@
    clasp update-deployment AKfycbzx1kP7BejpQpWKVdHjAYWTLY0f5Xe6RoTEJ-8EoNWJkvTJG_GT7vQgzfRWiNwRad3F -V N -d "版本說明"
    ```
    發布後用 `clasp list-deployments` 確認正式部署指到新版本，並在 git 打標籤 `v N`（例如 `git tag v3`），再 `git push --tags`。
+   最後重建 GitHub Pages 正式版：`gh workflow run pages.yml --ref main`；沒有 `gh` 就請使用者到 GitHub → Actions →「部署到 GitHub Pages」→ Run workflow。完成後打開正式網址確認。
 5. 使用者要「這次改了什麼」時：寫一段白話摘要（新功能、修正、對存檔的影響、發布狀態與版本號），加到 `更新紀錄.md` 最上面並 commit，同時直接貼在回覆裡讓使用者複製回 Chat。
 
 ## 存檔規則（git）
 - 每完成一項修改就 commit 一次，說明用繁體中文寫清楚改了什麼。
-- 每次 commit 後都要 `git push` 上傳到 GitHub 私人倉庫：https://github.com/q169920t/Little_Park_3D （遠端名稱 `origin`，分支 `main`）。發布正式版打的 tag 也要 `git push --tags`。
-- 上傳前確認沒有密碼或敏感資料（`.gitignore` 已排除憑證與家人存檔備份）。
+- 每次 commit 後都要 `git push` 上傳到 GitHub 倉庫：https://github.com/q169920t/Little_Park_3D （遠端名稱 `origin`，分支 `main`）。發布正式版打的 tag 也要 `git push --tags`。
+- **倉庫是公開的**，任何人都看得到程式碼和全部歷史。上傳前一定確認沒有密碼或敏感資料（`.gitignore` 已排除憑證與家人存檔備份）；家人的名字、PIN、`RESET_PIN` 絕不能 commit。
 
 ## 遊戲存檔格式（`apiSave` 收到的 JSON）
 ```js
@@ -59,7 +69,8 @@
 - **島的生成方式（`Island.html`、`Plants.html` 依 seed 擺放的部分）在家人開始玩之後要凍結**：之後要改，必須讓舊玩家的島保持原樣（例如在存檔記生成版本號，舊島用舊算法），計畫中要特別說明。
 
 ## 重要注意事項
-- **測試網址和正式網址共用同一份玩家資料**（Script Properties + 雲端硬碟存檔）。在測試網址用家人的帳號玩，會直接覆蓋家人的真實存檔。建議在測試網址只用專門的測試玩家。
+- **測試網址和正式網址共用同一份玩家資料**（Script Properties + 雲端硬碟存檔；測試後端和正式後端是同一個 Apps Script 專案）。在測試網址用家人的帳號玩，會直接覆蓋家人的真實存檔。建議在測試網址只用專門的測試玩家。
+- GitHub Pages 的正式版和測試版在同一個網域，瀏覽器記住的登入（`little-park-player`）和畫質設定會共用。
 - 小園長的玩家名單、管理員密碼、邀請碼和小市長分開，家人要重新建立帳號。
 - 管理員後台：登入畫面連點「誰要玩？」5 下，或遊戲中 ☰ 選單 →「管理員」。
 - `clasp pull` 會用雲端版本覆蓋本機檔案；執行前先確認本機修改都已 commit。
@@ -123,10 +134,12 @@
 - 超標時照常可以合併，但要在回覆中清楚標示超標項目、超多少、建議怎麼減。
 
 ## 自動推送（GitHub Actions）
-- `.github/workflows/deploy-gas.yml`：`main` 分支有更新（或在 GitHub 手動執行）時，自動用專用帳號 `clasp push --force` 到測試網址。正式網址不受影響。
+- `.github/workflows/deploy-gas.yml`：`main` 分支有更新（或在 GitHub 手動執行）時，自動用專用帳號 `clasp push --force` 到舊測試網址；並維護「測試後端」部署（沒有就建立；後端檔案有改才建新版本，避免用掉 Apps Script 的版本數）。執行摘要會顯示測試後端網址，和 `deploy.json` 不同時會警告。正式網址不受影響。
+- `.github/workflows/pages.yml`：`main` 更新（或手動執行）時打包並部署 GitHub Pages：`/test/` 用 main 最新程式＋測試後端，根網址用最新 `v N` 標籤＋正式後端（標籤要是搬家後的版本，否則顯示「正式版尚未發布」）。不用任何金鑰。
+  - 不用標籤觸發，因為 GitHub Pages 的部署環境預設只允許 `main`；發布後要在 main 上手動執行一次。
 - clasp 版本固定 **3.4.1**（本機與自動推送一致）。
 - 登入資料存在 GitHub 倉庫 Environment `gas-dev` 的 secret `CLASPRC_JSON`，只有 `main` 分支可用。
 
 ## 資安規則
-- 不得修改 `.github/workflows` 內的檔案。
+- 修改 `.github/workflows` 內的檔案前，必須先向使用者說明要改什麼、為什麼，**經使用者明確同意才能改**（2026-12-05 搬到 GitHub Pages 時已同意一次，只限那次）。
 - 不得讀取或輸出任何金鑰。

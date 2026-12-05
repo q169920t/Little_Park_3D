@@ -22,3 +22,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 ~$*
+
+# GitHub Pages 打包輸出（由 GitHub Actions 產生，不放進 git）
+_site/

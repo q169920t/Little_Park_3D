@@ -1,0 +1,82 @@
+# 把遊戲畫面部署到 GitHub Pages
+#   https://q169920t.github.io/Little_Park_3D/       正式版：最新的 v N 標籤＋正式後端
+#   https://q169920t.github.io/Little_Park_3D/test/  測試版：main 最新程式＋測試後端
+# main 分支有更新、或在 GitHub 網頁上手動按「Run workflow」時執行。
+# 發布正式版（推上 v N 標籤）後，要在 main 上手動執行一次，正式版網址才會換新。
+# 這裡不用任何登入資料或金鑰。
+name: 部署到 GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 下載程式碼（含所有版本標籤）
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 安裝 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          PROD=$(node -p 'require("./deploy.json").prodApi')
+          TEST=$(node -p 'require("./deploy.json").testApi || ""')
+          placeholder() {   # $1 資料夾、$2 要顯示的話
+            mkdir -p "$1"
+            printf '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>小園長 3D</title><body style="font:18px sans-serif;background:#183C2D;color:#E3E1D4;display:grid;place-items:center;height:90vh;text-align:center"><p>%s</p>' "$2" > "$1/index.html"
+          }
+          mkdir -p _site && touch _site/.nojekyll
+
+          # 測試版：main 最新程式
+          if [ -n "$TEST" ]; then
+            node tools/build.mjs --src . --out _site/test --api "$TEST" --env test --ref "main $(git rev-parse --short HEAD)"
+          else
+            placeholder _site/test "測試後端還沒建立，請稍後再試。"
+          fi
+
+          # 正式版：最新的 v N 標籤（要是搬到 GitHub Pages 之後的版本才行）
+          TAG=$(git tag -l 'v*' --sort=-v:refname | head -n 1)
+          if [ -n "$TAG" ] && git show "$TAG:Game.html" | grep -q 'PK_CFG'; then
+            git worktree add --detach /tmp/release "$TAG"
+            node tools/build.mjs --src /tmp/release --out _site --api "$PROD" --env prod --ref "$TAG"
+          else
+            placeholder _site "小園長 3D 正式版尚未發布。"
+          fi
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

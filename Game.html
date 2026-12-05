@@ -369,18 +369,26 @@ function otherDev(l){
 // hold：雲端有較新的進度（或存檔比這個程式還新），這台先停止上傳（不蓋掉任何一份）；lost：逾時放棄的存檔編號
 const SV = { p: null, rev: 0, busy: false, again: false, force: false, last: 0, okAt: 0, st: '', timer: 0, fails: 0, lastKey: '', ready: false, hold: false, gen: 0, seq: 0, lost: [], lastDev: '', hiddenAt: 0, psid: '', jRec: null, jOk: true, patchMsg: '', bkList: [], bkAt: 0 };
 // 呼叫後端：一般 25 秒、存檔 40 秒沒回應就當作失敗（iOS 切到背景時，連線有時永遠不會回來）
+// 兩種環境：舊網址（Apps Script 裡）用 google.script.run；GitHub Pages 上用網路呼叫後端的對外窗口（PK_CFG.api，打包時寫入）
 const gs = (fn, ...a) => new Promise((res, rej) => {
   const r = window.google && google.script && google.script.run;
-  if (!r) return rej(new Error('NOSERVER'));
+  const api = window.PK_CFG && PK_CFG.api;
+  if (!r && !api) return rej(new Error('NOSERVER'));
   let done = false;
   const t = setTimeout(() => { if (!done){ done = true; rej(new Error('TIMEOUT')); } }, fn === 'apiSave' ? 40000 : 25000);
-  r.withSuccessHandler(v => { if (done) return; done = true; clearTimeout(t); res(v); })
-    .withFailureHandler(e => {
-      if (done) return; done = true; clearTimeout(t);
-      const err = e instanceof Error ? e : new Error(String((e && e.message) || e));
-      if (errCode(err) === 'GONE') accountGone();   // 帳號被管理員刪除了：任何 API 收到都一樣處理
-      rej(err);
-    })[fn](...a);
+  const ok = v => { if (done) return; done = true; clearTimeout(t); res(v); };
+  const fail = e => {
+    if (done) return; done = true; clearTimeout(t);
+    const err = e instanceof Error ? e : new Error(String((e && e.message) || e));
+    if (errCode(err) === 'GONE') accountGone();   // 帳號被管理員刪除了：任何 API 收到都一樣處理
+    rej(err);
+  };
+  if (r) return r.withSuccessHandler(ok).withFailureHandler(fail)[fn](...a);
+  // text/plain 讓瀏覽器不必先問「可不可以跨網站」，Apps Script 才收得到
+  fetch(api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn, args: a }), cache: 'no-store' })
+    .then(x => { if (!x.ok) throw new Error('NET'); return x.json(); })
+    .then(o => o && o.ok ? ok(o.v) : fail(new Error((o && o.e) || 'SERVER')))
+    .catch(fail);
 });
 const errCode = e => String((e && e.message) || e || '').replace(/^(Error|Exception):\s*/, '').trim();
 const readRem = () => { try { const o = JSON.parse(localStorage.getItem(PKEY) || 'null'); return o && o.id && o.token ? o : null; } catch (e) { return null; } };
