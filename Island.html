@@ -430,13 +430,14 @@ function build(seed){
         col.copy(n > 0.1 ? PAL.lime : PAL.rock).lerp(PAL.rock2, (nC(x * 0.21 + 3, z * 0.21 + 3) + 1) * 0.3);
         if (_rwh > 40 && _rd < _rwh + 10) col.copy(PAL.canyon).lerp(PAL.canyon2, 0.5 + 0.5 * Math.sin(h * 0.45));   // 峽谷壁：一層一層的岩紋
         else if (cl < 0.06) col.lerp(PAL.cliff, 0.6);
+        else if (ell(T, x, z) < 1.2) col.lerp(PAL.canyon, 0.35 + 0.25 * Math.sin(h * 0.5));   // 台地側壁的岩層橫紋
         return col;
       }
       case 9: return col.copy(PAL.canyon).lerp(PAL.canyon2, 0.5 + 0.5 * Math.sin(h * 0.9)).lerp(PAL.bank, rdc < rwc + 4 ? 0.5 : 0);
-      case 1: return col.copy(h < 1.15 ? PAL.wet : PAL.sand).lerp(PAL.sand2, j9 * 0.6).lerp(PAL.grass, sstep(1.9, 2.4, h) * 0.7);
-      case 7: return col.copy(PAL.marsh).lerp(PAL.marsh2, 0.5 + 0.5 * nB(x * 0.05, z * 0.05)).lerp(PAL.marshMud, h < 0.9 ? 0.6 : 0.1);
+      case 1: return col.copy(PAL.wet).lerp(PAL.sand, sstep(0.75, 1.5, h)).lerp(PAL.sand2, j9 * 0.6).lerp(PAL.grass, sstep(1.9, 2.4, h) * 0.7);
+      case 7: return col.copy(PAL.marsh).lerp(PAL.marsh2, 0.5 + 0.5 * nB(x * 0.05, z * 0.05)).lerp(PAL.marshMud, h < 0.9 ? 0.6 : 0.1).lerp(PAL.marshMud, sstep(0.35, 0.8, nC(x * 0.11 + 5, z * 0.11 + 5)) * 0.35).lerp(PAL.jungle, sstep(0.3, 0.75, nD(x * 0.04 + 2, z * 0.04 + 2)) * 0.3);
       case 8: return col.copy(PAL.scrub).lerp(PAL.scrub2, 0.5 + 0.5 * n).lerp(PAL.rock, sstep(T.top - 6, T.top - 12, h) * 0.5);
-      case 6: col.copy(n > 0.1 ? PAL.prairie2 : PAL.prairie); if (nD(x * 0.05 + 9, z * 0.05 + 9) > 0.55) col.lerp(PAL.dirt, 0.35); return col;
+      case 6: col.copy(n > 0.1 ? PAL.prairie2 : PAL.prairie).lerp(PAL.grass3, sstep(0.0, 0.7, nB(x * 0.17 + 7, z * 0.17 + 7)) * 0.3); if (nD(x * 0.05 + 9, z * 0.05 + 9) > 0.55) col.lerp(PAL.dirt, 0.35); return col;
     }
     const f = forestC(x, z);
     col.copy(n > 0.2 ? PAL.grass3 : n < -0.25 ? PAL.grass2 : PAL.grass);
