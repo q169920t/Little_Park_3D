@@ -238,21 +238,23 @@ function build(W, opt){
     nears.forEach(x => x.geo.dispose()); mids.forEach(x => x.geo.dispose());
   });
   // 樹木：每種 4 種外觀，近看 120 面版、遠處 60 面版；樹幹和葉片卡各一個網格，4 種外觀併成一份
-  const T = PK.trees, FAR_LEAF = 32;   // 遠級樹：只畫樹葉，葉片約 32 面
+  const T = PK.trees, FAR_LEAF = 32, FAR_BARK = +(new URLSearchParams(location.search).get('fb') || 18);   // 遠級樹：只畫樹葉，葉片約 32 面
   if (!barkDepth) barkDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   variantize(barkDepth);
   T.SPECIES.forEach((sp, si) => {
     const Mt = T.mats(si); variantize(Mt.bark); variantize(Mt.leaf); variantize(Mt.leafD);
-    const A = [], Bk = [], Fr = [];
+    const A = [], Bk = [], Fr = [], FB = [];
     for (let v = 0; v < T.VARIANTS; v++){
       A.push(T.bake(si, v, T.NEAR)); Bk.push(T.bake(si, v, T.MID));
       // 遠級：同一套原型做法縮到 30～40 面左右（挑「面數不超過 50」的最小設定，有些樹種縮不下去就用 60 面版）
       // （2026-12-06 起）遠級只畫樹葉、不畫樹幹樹枝：樹幹樹枝在中級以內才畫。葉片卡數量以「葉片面數約 FAR_LEAF」為準，從不同預算挑最接近的
       let fb = null, fe = 1e9; for (let b = 30; b <= 130; b += 6){ const t = T.bake(si, v, b), lt = t.tris - (t.bark.index ? t.bark.index.count : t.bark.attributes.position.count) / 3, e = Math.abs(lt - FAR_LEAF); if (lt >= FAR_LEAF * 0.6 && e < fe){ fe = e; fb = t; } } Fr.push(fb || Bk[v]);
+      // 遠級的細樹幹：取最簡化樹幹的前 FAR_BARK 個三角形（樹幹先、樹枝後，所以多留幾個三角形就多一點樹枝）
+      { const bk = T.bake(si, v, 30).bark, g = bk.clone(); g.setIndex(new THREE.BufferAttribute(bk.index.array.slice(0, Math.min(bk.index.count, FAR_BARK * 3)), 1)); FB.push(g); }
       PK.perf.warn(nm(sp.id, v, '近級'), A[v].tris, B.unit.tree[0]); PK.perf.warn(nm(sp.id, v, '中級'), Bk[v].tris, B.unit.tree[1]);
     }
     const parts = (xs, dp) => [{ geo: mergeGeos(xs.map(x => x.bark)), mat: Mt.bark, depth: dp ? barkDepth : null }, { geo: mergeGeos(xs.map(x => x.leaf)), mat: Mt.leaf, depth: dp ? Mt.leafD : null }];
-    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: [{ geo: mergeGeos(Fr.map(x => x.leaf)), mat: Mt.leaf, depth: null }], crowns: A.map(x => x.crown), far: T.far(si), tree: true });
+    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: [{ geo: mergeGeos(FB.map(g => g)), mat: Mt.bark, depth: null }, { geo: mergeGeos(Fr.map(x => x.leaf)), mat: Mt.leaf, depth: null }], crowns: A.map(x => x.crown), far: T.far(si), tree: true });
   });
   const byKey = {}; kinds.forEach(k => { byKey[k.key] = k; k.stage = stageOf(k.layer); });
   const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far || SPECIES.find(sp => sp.key === K.key).far); });
@@ -278,7 +280,7 @@ function build(W, opt){
   }
 
   /* ---------- 一塊的資料與種植 ---------- */
-  const TREE_KEEP = 0.72, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
+  const TREE_KEEP = 0.65, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
   const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0, rbMax: 0, rbHist: [] };
@@ -364,7 +366,7 @@ function build(W, opt){
             } else {
               if (zn === 2 || zn === 8 || zn === 9 || zn === 7){ p = (zn === 7 ? 0.04 : 0.06 * f) + (P.wd < 14 ? 0.16 * (1 - P.wd / 14) : 0) + (zn === 9 ? 0.03 : 0); k = 'fern'; }
             }
-            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5) * 0.7;   // 樹成叢；蕨類跟著叢但較不明顯
+            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5) * 0.63;   // 樹成叢；蕨類跟著叢但較不明顯
             if (p > 0 && r() < p) plant(k, x, z, P.h - 0.15, layer === 'tall' ? 0.85 + r() * 0.35 : 0.85 + r() * 0.3, 0.03);
           }
         } else if (stage === 2){
@@ -379,7 +381,7 @@ function build(W, opt){
               else if (zn === 5 || zn === 1){ p = 0.01; k = 'shrub'; }
               else if (zn === 3){ p = 0.02; k = pick({ bigfern: 0.5, shrub: 0.5 }); }
               else if (zn === 4 || zn === 10){ p = 0.006; k = 'shrub'; }
-              p *= Math.pow(P.cl, 0.5) * 0.6;   // 灌木、蕨類減量
+              p *= Math.pow(P.cl, 0.5) * 0.54;   // 灌木、蕨類減量
               if (p > 0 && r() < p) plant(k, x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
             }
           }
