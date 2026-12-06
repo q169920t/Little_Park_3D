@@ -13,6 +13,7 @@ const { clamp } = PK.util;
 const V3 = THREE.Vector3;
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 const smooth = t => t*t*(3-2*t);
+const smooth5 = t => t*t*t*(t*(t*6 - 15) + 10);
 const wrapA = a => { while (a > Math.PI) a -= 2*Math.PI; while (a < -Math.PI) a += 2*Math.PI; return a; };
 const col = h => new THREE.Color(h);
 
@@ -249,7 +250,7 @@ function geoms(sp){
   return GEOS[sp.key];
 }
 const LABEL = { walk: '散步', graze: '吃草', browse: '吃樹葉', idle: '張望', rest: '趴下休息', face: '轉向' };
-const tA = new V3(), tB = new V3(), tU = new V3(), tP = new V3(), tK = new V3(), tN = new V3(), tT = new V3(), DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
+const tXv = new V3(1, 0, 0), tA = new V3(), tB = new V3(), tU = new V3(), tP = new V3(), tK = new V3(), tN = new V3(), tT = new V3(), DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
 const tQ = new THREE.Quaternion(), tQ2 = new THREE.Quaternion(), tQ3 = new THREE.Quaternion(), tQ4 = new THREE.Quaternion(), tQx = new THREE.Quaternion(), tQi = new THREE.Quaternion(), tV = new V3(), RIGHT = new V3(1, 0, 0);
 
 /* ---------- 入口區：只看 seed 挑一塊平原 ----------
@@ -278,15 +279,16 @@ function pickSite(W){
 class Dino {
   constructor(D, sp, x, z, yaw, tint, name, id){
     Object.assign(this, { D, sp, x, z, yaw, name, id, speed: 0, state: 'idle', t: 1 + id, phase: id*0.37 % 1, lie: 0, sag: 0, np: 0, hy: 0, hyT: 0, pitch: 0,
-      tx: x, tz: z, swx: 0, swz: 0, cyc: 0, goal: null, tree: null, blink: 2 + id, lookT: 0, lod: 0, frame: 0, dist: 1e9, hidden: true, acc: 0, R: mulberry32(50 + id) });
+      tx: x, tz: z, swx: 0, swz: 0, cyc: 0, w: 0, mv: 0, tph: 0, gT: 3 + id, gmove: false, gx: x, gz: z, pt: null, rollS: 0, goal: null, tree: null, blink: 2 + id, lookT: 0, lod: 0, frame: 0, dist: 1e9, hidden: true, acc: 0, R: mulberry32(50 + id) });
     this.g = new THREE.Group(); D.group.add(this.g);
     this.rig = buildRig(sp); this.g.add(this.rig.root);
     this.g.updateMatrixWorld(true);
     this.skel = new THREE.Skeleton(this.rig.bones);
     this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, color: tint });
     this.meshes = geoms(sp).map((geo, i) => { const m = new THREE.SkinnedMesh(geo, this.mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; m.name = sp.key + id + ':' + i; this.g.add(m); m.bind(this.skel); return m; });
-    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), sw: false, u: 0, th: 0, th0: 0 }));
+    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), tg: new V3(), sw: false, u: 0, th: 0, th0: 0, h: 0, dur: 1, mv: false }));
     this.sphere = new THREE.Sphere(new V3(), sp.rad + 2);
+    { const Lm = Math.max(...this.rig.legs.map(lg => lg.L.l1 + lg.L.l2)); this.rig.legs.forEach(lg => { lg.ls = (lg.L.l1 + lg.L.l2)/Lm; }); }   // 腳抬多高跟腿長成比例：前腳短，抬低一點才不會折得太急
     this.setLod(0); this.pose(0); this.g.visible = false;
   }
   neutral(lg, out){
@@ -316,6 +318,12 @@ class Dino {
   }
   walkTo(x, z){ this.tx = x; this.tz = z; this.setState('walk', 60); }
 
+  /* 轉向和速度都「慢慢追目標」（照原型）：轉向的角速度 w、速度 speed 都有上限和加減速，不會突然轉、突然停 */
+  turnTo(dt, dy){
+    const sp = this.sp, maxT = sp.turn*clamp(this.speed/(0.5*sp.walkV) + 0.3, 0, 1);
+    this.w += (clamp(dy*1.6, -maxT, maxT) - this.w)*Math.min(1, dt*3);
+  }
+  accel(dt, vT){ const sp = this.sp, a = vT > this.speed ? sp.accUp : sp.accDn; this.speed += clamp(vT - this.speed, -a*dt, a*dt); }
   steer(dt, tx, tz, vmax){
     const sp = this.sp, D = this.D;
     let dx = tx - this.x, dz = tz - this.z; const dist = Math.hypot(dx, dz) || 1; dx /= dist; dz /= dist;
@@ -324,35 +332,44 @@ class Dino {
       if (d < R + 3){ const k = (R + 3 - d)/3*1.5; dx += ex/d*k; dz += ez/d*k; } } };
     for (const o of D.obs) if (Math.abs(o.x - this.x) < 14 && Math.abs(o.z - this.z) < 14) push(o.x, o.z, o.r);
     for (const d of D.dinos) if (d !== this) push(d.x, d.z, d.sp.bodyR*0.6);
-    const want = Math.atan2(dx, dz), dy = wrapA(want - this.yaw);
-    const tr = sp.turn*(1 - 0.65*clamp(this.speed/sp.walkV, 0, 1));   // 走得越快轉彎越慢（腳才跟得上）
-    this.yaw = wrapA(this.yaw + clamp(dy, -tr*dt, tr*dt));
-    const vT = vmax*Math.max(0.2, Math.cos(dy))*clamp(dist/2, 0.3, 1);
-    this.speed += (vT - this.speed)*Math.min(1, dt*1.5);
+    const dy = wrapA(Math.atan2(dx, dz) - this.yaw);
+    this.turnTo(dt, dy);
+    this.accel(dt, vmax*clamp(Math.cos(dy)*1.3, 0, 1)*clamp((dist - 0.6)/3, 0.25, 1));   // 背對目標時先轉身；快到時放慢
     return dist;
   }
   behave(dt, time){
     const sp = this.sp, D = this.D, A = D.site.area;
     this.t -= dt; if (this.t <= 0) this.think();
+    let turned = false;
     if (this.state === 'walk'){
-      if (this.lie > 0.05){ this.speed *= 0.9; }
-      else { const d = this.steer(dt, this.tx, this.tz, sp.walkV);
-        if (d < 1.3){ this.speed = 0; if (this.goal === 'browse'){ this.goal = null; this.setState('face', 6); } else this.think(); } }
+      if (this.lie > 0.05) this.accel(dt, 0);
+      else { const d = this.steer(dt, this.tx, this.tz, sp.walkV); turned = true;
+        if (d < 1.6){ if (this.goal === 'browse'){ this.goal = null; this.setState('face', 8); } else this.think(); } }
     } else if (this.state === 'face'){
-      const want = Math.atan2(this.tree.x - this.x, this.tree.z - this.z), dy = wrapA(want - this.yaw);
-      this.yaw = wrapA(this.yaw + clamp(dy, -sp.turn*0.6*dt, sp.turn*0.6*dt)); this.speed = 0;
-      if (Math.abs(dy) < 0.05) this.setState('browse', this.rand(10, 18));
+      const dy = wrapA(Math.atan2(this.tree.x - this.x, this.tree.z - this.z) - this.yaw);
+      this.turnTo(dt, dy); this.accel(dt, 0); turned = true;
+      if (Math.abs(dy) < 0.06 && Math.abs(this.w) < 0.05) this.setState('browse', this.rand(10, 18));
     } else if (this.state === 'graze'){
-      const shuffle = Math.sin(time*0.35 + this.id*2.1) > 0.55;
-      if (shuffle){ const ax = this.x + Math.sin(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4, az = this.z + Math.cos(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4;
-        this.steer(dt, Math.abs(ax - A.x) > A.half-4 ? A.x : ax, Math.abs(az - A.z) > A.half-4 ? A.z : az, 0.35); }
-      else this.speed *= Math.max(0, 1 - dt*2);
-    } else this.speed *= Math.max(0, 1 - dt*3);
+      // 吃草：大多站著吃；每隔幾秒往前慢慢挪 2～3 公尺（照正常步伐走，只是步子小、走得慢）
+      this.gT -= dt;
+      if (!this.gmove && this.gT <= 0){
+        this.gT = this.rand(6, 12); const a = this.yaw + this.rand(-0.6, 0.6), r = this.rand(2, 3);
+        let gx = this.x + Math.sin(a)*r, gz = this.z + Math.cos(a)*r;
+        if (Math.abs(gx - A.x) > A.half - 5 || Math.abs(gz - A.z) > A.half - 5 || D.blocked(gx, gz, 2)){ const k = r/(Math.hypot(A.x - this.x, A.z - this.z) || 1); gx = this.x + (A.x - this.x)*k; gz = this.z + (A.z - this.z)*k; }
+        this.gx = gx; this.gz = gz; this.gmove = true;
+      }
+      if (this.gmove){ const d = this.steer(dt, this.gx, this.gz, sp.grazeV); turned = true; if (d < 0.7) this.gmove = false; }
+      else this.accel(dt, 0);
+    } else this.accel(dt, 0);
+    if (!turned) this.w += (0 - this.w)*Math.min(1, dt*3);
+    this.yaw = wrapA(this.yaw + this.w*dt);
     this.x += Math.sin(this.yaw)*this.speed*dt; this.z += Math.cos(this.yaw)*this.speed*dt;
-    // 不穿過樹幹、不和同伴重疊、三角龍不出範圍
-    for (const o of D.obs){ if (Math.abs(o.x - this.x) > 12 || Math.abs(o.z - this.z) > 12) continue; const ex = this.x - o.x, ez = this.z - o.z, d = Math.hypot(ex, ez), R = o.r + sp.bodyR*0.7; if (d < R && d > 0){ this.x = o.x + ex/d*R; this.z = o.z + ez/d*R; } }
-    for (const d of D.dinos) if (d !== this){ const ex = this.x - d.x, ez = this.z - d.z, dd = Math.hypot(ex, ez), R = (sp.bodyR + d.sp.bodyR)*0.8; if (dd < R && dd > 0){ this.x += ex/dd*(R - dd)*0.5; this.z += ez/dd*(R - dd)*0.5; } }
-    if (sp.key === 'tri'){ this.x = clamp(this.x, A.x - A.half + 2.5, A.x + A.half - 2.5); this.z = clamp(this.z, A.z - A.half + 2.5, A.z + A.half - 2.5); }
+    // 不穿過樹幹、不和同伴重疊、三角龍不出範圍：慢慢推開（每秒最多 0.8 公尺），不會一格跳一下
+    let cx = 0, cz = 0;
+    for (const o of D.obs){ if (Math.abs(o.x - this.x) > 12 || Math.abs(o.z - this.z) > 12) continue; const ex = this.x - o.x, ez = this.z - o.z, d = Math.hypot(ex, ez), R = o.r + sp.bodyR*0.7; if (d < R && d > 0){ cx += ex/d*(R - d); cz += ez/d*(R - d); } }
+    for (const d of D.dinos) if (d !== this){ const ex = this.x - d.x, ez = this.z - d.z, dd = Math.hypot(ex, ez), R = (sp.bodyR + d.sp.bodyR)*0.8; if (dd < R && dd > 0){ cx += ex/dd*(R - dd)*0.5; cz += ez/dd*(R - dd)*0.5; } }
+    if (sp.key === 'tri'){ const m = A.half - 2.5; cx += clamp(A.x - m - this.x, 0, 9) + clamp(A.x + m - this.x, -9, 0); cz += clamp(A.z - m - this.z, 0, 9) + clamp(A.z + m - this.z, -9, 0); }
+    const cl = Math.hypot(cx, cz), cm = 0.8*dt; if (cl > cm){ cx *= cm/cl; cz *= cm/cl; } this.x += cx; this.z += cz;
     // 趴下
     const lieT = this.state === 'rest' ? 1 : 0; this.lie += clamp(lieT - this.lie, -dt*0.4, dt*0.4);
     // 脖子與轉頭
@@ -373,70 +390,80 @@ class Dino {
     this.blink -= dt; if (this.blink < -0.13) this.blink = this.rand(2, 6);
   }
 
-  /* ---------- 腳步：站著的腳釘在地上；離原位太遠的那隻腳才跨步（一次一隻，落後太多才允許兩隻） ---------- */
+  /* ---------- 腳步（照原型）：走路時每隻腳照步伐相位依序抬起（側序：左後→左前→右後→右前），
+     落地點在空中一路修正（＝原位＋身體接下來會走的距離），所以轉彎、加減速都踩得準；停下來後再一隻一隻把腳站好。
+     走得慢時步子縮短（不是慢動作），抬腳節奏比較自然。 ---------- */
+  lift(i, dur, h, mv){ const F = this.feet[i]; F.sw = true; F.u = 0; F.dur = dur; F.h = h; F.mv = mv; F.s.copy(F.p); F.th0 = F.th; this.neutral(this.rig.legs[i], F.tg); }
   stepFeet(dt){
-    const sp = this.sp, H = this.D.H, dx = Math.sin(this.yaw), dz = Math.cos(this.yaw), sched = this.speed > sp.walkV*0.5;   // 走得夠快才照步伐相位排程；慢慢挪（吃草時）改成「離原位太遠的腳才跨一步」
-    this.cyc += this.speed/sp.stride*dt; this.phase = this.cyc % 1;
-    const lead = sp.stride*sp.duty*0.5;   // 落地時腳在原位前面多遠（身體在站立期間會往前走 stride×duty）
-    let nsw = 0;
-    this.rig.legs.forEach((lg, i) => {
-      const f = this.feet[i]; if (!f.sw) return;
-      f.u += (f.mv && sched) ? (this.speed/sp.stride*dt)/(1 - sp.duty) : dt/f.dur; const u = Math.min(1, f.u);   // 走路時腳的擺動跟著步伐相位走（快慢都剛好在下一隻腳抬起前落地）
-      this.neutral(lg, tA); const ld = f.mv ? lead : 0; tA.x += dx*ld; tA.z += dz*ld;
-      f.p.lerpVectors(f.s, tA, smooth(u)); f.p.y = H(f.p.x, f.p.z) + sp.lift*Math.sin(Math.PI*u)*(1 - this.lie*0.7);
-      if (f.u >= 1){ f.sw = false; f.p.y = H(f.p.x, f.p.z); if (this.D.onStep) this.D.onStep(this, i, f.p); } else nsw++;
-    });
-    const lift = (i, mv, why) => { if (this.D.why) this.D.why[why + this.sp.key + (nsw ? '2' : '1')] = (this.D.why[why + this.sp.key + (nsw ? '2' : '1')] || 0) + 1; const f = this.feet[i]; f.sw = true; f.u = 0; f.th0 = f.th; f.s.copy(f.p); f.mv = mv; f.dur = mv ? 0.6 : sp.swingT; nsw++; };
-    if (sched){
-      // 排程：每隻腳在自己的相位點抬起（側序：髖+、肩+、髖−、肩−），但不能同時抬兩隻以上
-      this.rig.legs.forEach((lg, i) => { const f = this.feet[i], cyc = Math.floor(this.cyc - lg.L.off); if (f.cyc === undefined) f.cyc = cyc; if (cyc !== f.cyc && !f.sw && nsw < 1){ f.cyc = cyc; lift(i, true, 's'); } });
-    } else {
-      const thr = sp.stride*0.12; let best = -1, be = 0;
-      this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > thr && e > be){ be = e; best = i; } });
-      if (best >= 0 && (nsw === 0 || (nsw === 1 && be > this.rig.legs[best].L.rch*0.9))) lift(best, false, 'e');
+    const sp = this.sp, H = this.D.H, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), legs = this.rig.legs;
+    const moving = this.speed > 0.12;
+    this.mv += ((moving ? 1 : 0) - this.mv)*Math.min(1, dt*3);
+    const strideE = sp.stride*clamp(0.45 + 0.55*this.speed/sp.walkV, 0.45, 1), f = this.speed/strideE, swF = 1 - sp.duty;
+    if (moving) this.cyc += f*dt;
+    this.phase = this.cyc % 1;
+    let nsw = this.feet.filter(F => F.sw).length;
+    legs.forEach((lg, i) => { const F = this.feet[i], lp = ((this.cyc - lg.L.off) % 1 + 1) % 1;   // 每隻腳在 cyc＝off 時抬起：0 左後、0.25 左前、0.5 右後、0.75 右前（側序）
+      if (moving && !F.sw && F.lp !== undefined && lp < F.lp){ this.lift(i, Math.min(swF/f, sp.swingMax), sp.lift*lg.ls, true); nsw++; }
+      F.lp = lp; });
+    // 急轉彎時，站著的腳被甩到太遠（超過腿長能伸的範圍）就提早抬起來
+    if (moving && nsw < 2) legs.forEach((lg, i) => { const F = this.feet[i]; if (F.sw || nsw >= 2) return; this.neutral(lg, tA); if (Math.hypot(F.p.x - tA.x, F.p.z - tA.z) > lg.L.rch*1.1){ this.lift(i, sp.settleT, sp.lift*0.7*lg.ls, true); nsw++; } });
+    // 停下來：離原位最遠的那隻腳先站回去，一次一隻
+    if (!moving && nsw === 0){
+      let worst = -1, wd = sp.stride*0.1;
+      legs.forEach((lg, i) => { const F = this.feet[i]; this.neutral(lg, tA); const e = Math.hypot(F.p.x - tA.x, F.p.z - tA.z); if (e > wd){ wd = e; worst = i; } });
+      if (worst >= 0) this.lift(worst, sp.settleT, sp.lift*0.55*legs[worst].ls, false);
     }
-    // 安全網：腳離原位太遠（轉彎、急停）就立刻抬起來
-    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || nsw >= 2) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > lg.L.rch*(nsw ? 1.5 : 1.0)) lift(i, sched, 'x'); });   // 已經有一隻在空中時，要差更多才再抬一隻
-    // 腳掌滾動：站立期後段腳跟抬起（腳掌繞趾尖轉），腳往前擺時很快放平；抬腳時從當下的角度接下去，不會跳
+    legs.forEach((lg, i) => {
+      const F = this.feet[i]; if (!F.sw) return;
+      F.u += dt/F.dur; const u = Math.min(1, F.u);
+      if (u < 0.75){
+        this.neutral(lg, F.tg);
+        // 落地點往前放多少，跟著速度平順變化（停下來時慢慢收回原位，不會一格跳回去）
+        if (F.mv){ const lead = Math.min(this.speed*F.dur*(1 - u) + sp.duty*strideE*0.5*clamp(this.speed/0.3, 0, 1), lg.L.rch*0.7); F.tg.x += fx*lead; F.tg.z += fz*lead; F.tg.y = H(F.tg.x, F.tg.z); }
+      }
+      // 抬腳高度用 (1−cos)/2：起步和落地時往上的速度是 0，腳不會「彈」一下
+      F.p.lerpVectors(F.s, F.tg, smooth(u)); F.p.y = H(F.p.x, F.p.z) + F.h*0.5*(1 - Math.cos(2*Math.PI*u))*(1 - this.lie*0.7);
+      if (F.u >= 1){ F.sw = false; F.p.copy(F.tg); F.p.y = H(F.p.x, F.p.z); if (this.D.onStep) this.D.onStep(this, i, F.p); }
+    });
+    // 腳掌滾動：站立期後段腳跟抬起（繞趾尖轉），擺動時從當下角度慢慢放平、落地前腳尖略低
     const half = Math.max(0.2, sp.stride*sp.duty*0.5);
-    this.rig.legs.forEach((lg, i) => { const f = this.feet[i];
-      const thL = lg.L.thMax*0.7;   // 落地時腳尖先著地（腳跟微抬），腳踝比較高，腿才搆得到前面
-      if (f.sw){ f.th = f.th0*(1 - smooth(Math.min(1, f.u*2.2))) + thL*smooth(clamp((f.u - 0.5)/0.5, 0, 1)); return; }
-      this.neutral(lg, tA); const e = (f.p.x - tA.x)*dx + (f.p.z - tA.z)*dz, s = clamp((half - e)/(2*half), 0, 1);
-      f.th += ((thL*(1 - smooth(clamp(s/0.35, 0, 1))) + lg.L.thMax*smooth(clamp((s - 0.25)/0.5, 0, 1)))*(1 - this.lie) - f.th)*Math.min(1, dt*10); });
-    // 身體重心跟著腳步移動：身體往「著地腳圍成的範圍中心」靠過去（抬哪隻腳，身體就往另外幾隻腳那邊靠），站穩
-    const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
-    let cx = 0, cz = 0, ns = 0;
-    // 快要抬的那隻腳也先當成「已經抬起」：身體提早移過去，腳離地時重心就已經在另外三隻腳上方
-    let soon = -1;
-    if (sched){ let bt = 0.16; this.rig.legs.forEach((lg, i) => { const t = Math.floor(this.cyc - lg.L.off) + 1 + lg.L.off - this.cyc; if (!this.feet[i].sw && t < bt){ bt = t; soon = i; } }); }
-    else { let be = sp.stride*0.1; this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > be){ be = e; soon = i; } }); }
-    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || i === soon) return; const ex = f.p.x - this.x - dx*lg.L.fl, ez = f.p.z - this.z - dz*lg.L.fl; cx += ex*rx + ez*rz; cz += ex*dx + ez*dz; ns++; });   // 用腳踝的位置（趾尖往回扣腳掌長）
-    let tx = 0, tz = 0;
-    if (ns >= 2 && ns < 4){ tx = clamp(cx/ns*sp.swayG, -sp.sway[0], sp.sway[0]); tz = clamp(cz/ns - sp.comZ, -sp.sway[1], sp.sway[1]); }
-    const k = Math.min(1, dt*20); this.swx += (tx - this.swx)*k; this.swz += (tz - this.swz)*k;
+    legs.forEach((lg, i) => { const F = this.feet[i], thL = lg.L.thMax*0.7*this.mv;
+      if (F.sw){ F.th = F.th0*(1 - smooth5(Math.min(1, F.u*1.6))) + thL*smooth5(clamp((F.u - 0.45)/0.55, 0, 1)); return; }
+      this.neutral(lg, tA); const e = (F.p.x - tA.x)*fx + (F.p.z - tA.z)*fz, s = clamp((half - e)/(2*half), 0, 1);
+      const want = (thL*(1 - smooth(clamp(s/0.35, 0, 1))) + lg.L.thMax*this.mv*smooth(clamp((s - 0.3)/0.6, 0, 1)))*(1 - this.lie);
+      F.th += (want - F.th)*Math.min(1, dt*8); });
   }
-  snapFeet(){ this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; this.neutral(lg, f.p); f.sw = false; f.u = 0; f.cyc = undefined; }); }
+  snapFeet(){ this.rig.legs.forEach((lg, i) => { const F = this.feet[i]; this.neutral(lg, F.p); F.sw = false; F.u = 0; F.lp = undefined; F.th = 0; }); }
 
   /* ---------- 骨架 ---------- */
   pose(time){
-    const sp = this.sp, R = this.rig, b = R.bones, H = this.D.H, moving = this.speed > 0.05;
-    const hB = H(this.x, this.z), lz = sp.J[sp.shoulder][0];
-    const hF = H(this.x + Math.sin(this.yaw)*lz, this.z + Math.cos(this.yaw)*lz);
-    this.pitch = Math.atan2(hF - hB, lz);
+    const sp = this.sp, R = this.rig, b = R.bones, H = this.D.H, m = this.mv;
+    const dtp = this.pt === null ? 0 : clamp(time - this.pt, 0, 0.2); this.pt = time;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), lz = sp.J[sp.shoulder][0], wx = sp.legs[0].x*1.2;
+    const hB = H(this.x, this.z), hF = H(this.x + fx*lz, this.z + fz*lz);
+    const hL = H(this.x + fz*wx, this.z - fx*wx), hR = H(this.x - fz*wx, this.z + fx*wx);
+    // 地面的坡度和左右傾斜都「慢慢跟上」，不會一格一格抖
+    const k = dtp ? Math.min(1, dtp*5) : 1;
+    this.pitch += (Math.atan2(hF - hB, lz) - this.pitch)*k;
+    this.rollS += (Math.atan2(hL - hR, 2*wx)*0.6 - this.rollS)*k;
     this.g.position.set(this.x, hB, this.z); this.g.rotation.y = this.yaw;
-    const bob = moving ? 0.035*Math.sin(this.phase*Math.PI*4) : 0;
-    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob - this.sag;   // sag：有腳踩的地方比身體預期的低（坡地）、腿搆不到時，身體自己蹲低一點
-    R.root.position.x = this.swx*(1 - this.lie); R.root.position.z = sp.J[sp.hip][0] + this.swz*(1 - this.lie);
+    // 身體：走路時隨步伐輕輕上下（一步一次）、左右微晃；不再追著著地腳亂移
+    const bob = 0.03*Math.sin(this.cyc*Math.PI*4)*m;
+    // 重心跟著步伐左右、前後移（平順的正弦波，不追著腳亂跳）：+x 側的腳在空中時身體往 −x 靠；後腳在空中時往前靠
+    const swF = 1 - sp.duty, sx = -sp.swayA*Math.sin(2*Math.PI*(this.cyc - (swF/2 - 0.125)))*m*(1 - this.lie), sz = sp.swayB*Math.cos(4*Math.PI*(this.cyc - swF/2))*m*(1 - this.lie);
+    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob - sp.walkDrop*m;   // 走路時身體微微放低（腿稍彎，前後才踩得到）
+    R.root.position.x = sx; R.root.position.z = sp.J[sp.hip][0] + sz;
     R.root.rotation.x = -this.pitch;
-    // 尾巴擺動（走路時大一點）
-    const amp = (moving ? 0.09 : 0.04)*(1 - this.lie*0.6);
-    sp.tail.forEach((i, k) => { b[i].rotation.y = amp*Math.sin(time*(moving ? 2.2 : 0.9) - k*0.7 + this.id); b[i].rotation.x = this.lie*0.06; });
-    b[sp.hip+1].rotation.y = -amp*0.3*Math.sin(time*(moving ? 2.2 : 0.9) + this.id);
-    // 脖子與頭
-    const nod = moving ? 0.03*Math.sin(this.phase*Math.PI*4 + 0.6) : 0;
+    R.root.rotation.z = this.rollS + 0.015*Math.sin(this.cyc*Math.PI*2)*m;
+    // 尾巴：擺動的節奏是累加的相位（走路／站著之間平順過渡，不會跳），轉彎時尾巴往外甩
+    this.tph += dtp*(0.9 + 1.4*m);
+    const amp = (0.04 + 0.05*m)*(1 - this.lie*0.6);
+    sp.tail.forEach((i, kk) => { b[i].rotation.y = amp*Math.sin(this.tph - kk*0.7 + this.id) - this.w*(0.05 + kk*0.025); b[i].rotation.x = this.lie*0.06; });
+    b[sp.hip+1].rotation.y = -amp*0.3*Math.sin(this.tph + this.id) + this.w*0.08;
+    // 脖子與頭：轉彎時頭先看過去
+    const nod = 0.03*Math.sin(this.cyc*Math.PI*4 + 0.6)*m;
     let tug = 0; if (this.state === 'browse') tug = 0.12*Math.max(0, Math.sin(time*1.7 + this.id));
-    sp.neck.forEach(([i, w]) => { b[i].rotation.x = this.np*w + nod*w; b[i].rotation.y = this.hy*w*1.2; });
+    sp.neck.forEach(([i, w]) => { b[i].rotation.x = this.np*w + nod*w; b[i].rotation.y = (this.hy*1.2 + this.w*0.35)*w; });
     R.head.rotation.x = this.np*sp.headW + tug + (this.state === 'rest' && sp.key === 'tri' ? 0.15 : 0);
     R.head.rotation.y = this.hy*0.25;
     const eating = this.state === 'graze' || this.state === 'browse';
@@ -448,19 +475,28 @@ class Dino {
     // 腳：兩節腿的反向運算（IK），膝蓋／手肘朝「極點」方向彎（前腳手肘往後外、後腳膝蓋往前），腳掌貼地並朝向身體前方（前腳略朝外）
     this.g.updateMatrixWorld(true);
     tQ2.copy(this.g.quaternion);
-    let sagM = 0, sagS = 1e9;
     R.legs.forEach((lg, i) => {
       const L = lg.L, f = this.feet[i], l1 = L.l1, l2 = L.l2;
-      tQ3.setFromAxisAngle(UPV, (L.toe || 0)*Math.sign(L.x)); tQ3.premultiply(tQ2); tQ3.multiply(tQx.setFromAxisAngle(RIGHT, f.th));   // 腳掌方向：身體方向＋前腳朝外＋腳跟抬起 th
-      tV.set(0, -L.fh, L.fl).applyQuaternion(tQ3);                                   // 腳踝到趾尖的向量
       lg.up.getWorldPosition(tA); lg.par.getWorldQuaternion(tQ); tQi.copy(tQ).invert();
-      tB.copy(f.p).sub(tV).sub(tA).applyQuaternion(tQi);                             // 目標：腳踝 ＝ 趾尖 − 腳掌向量，相對髖／肩接點，在上一節骨頭的座標系
-      const len = tB.length() || 1, d = clamp(len, Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.001), Lt = l1 + l2;
+      const ankle = th => {   // 腳跟抬起 th 時，腳踝相對髖／肩接點的位置（放在 tB），回傳距離
+        tQ3.setFromAxisAngle(UPV, (L.toe || 0)*Math.sign(L.x)); tQ3.premultiply(tQ2); tQ3.multiply(tQx.setFromAxisAngle(RIGHT, th));   // 腳掌方向：身體方向＋前腳朝外＋腳跟抬起
+        tV.set(0, -L.fh, L.fl).applyQuaternion(tQ3);                                 // 腳踝到趾尖的向量
+        tB.copy(f.p).sub(tV).sub(tA).applyQuaternion(tQi);                           // 腳踝 ＝ 趾尖 − 腳掌向量，在上一節骨頭的座標系
+        return tB.length() || 1;
+      };
+      const Lt = l1 + l2, dS = Lt*0.9, dM = Lt*0.995;
+      let th = f.th, len = ankle(th);
+      // 站著的腳搆得太遠時，腳跟再抬高一點（真的動物在步伐末段就是這樣「踮腳」蹬地），腳才不會被拖著滑
+      // 只在腳已經落在髖／肩後面時才踮（剛落地、腳在前面時不踮）；每格最多多抬 3 度，記回腳的角度，抬腳時從這個角度接下去
+      if (!f.sw && len > dS && tB.z < 0){ th = Math.min(L.thMax*1.6, th + Math.min((len - dS)/Math.max(L.fl, 0.2), 0.05)); len = ankle(th); f.th = th; }
+      // 軟性 IK：腿快打直時（超過 90%）慢慢逼近、永遠不完全打直。腿接近打直時膝蓋角度對距離超敏感，差 1 公分就會「啪」地轉很多度
+      const d = len > dS ? dS + (dM - dS)*(1 - Math.exp(-(len - dS)/(dM - dS))) : Math.max(len, Math.abs(l1 - l2) + 0.02);
       lg.lr = len/Lt;
-      if (!f.sw || this.lie < 0.05){ sagM = Math.max(sagM, len - 0.97*Lt); sagS = Math.min(sagS, 0.94*Lt - len); }
       tU.copy(tB).multiplyScalar(1/len);                                           // 朝目標的單位向量
       const a = (l1*l1 - l2*l2 + d*d)/(2*d), h = Math.sqrt(Math.max(0, l1*l1 - a*a));
-      tP.set(Math.sign(L.x)*L.pole[0], 0, L.pole[1]); tP.addScaledVector(tU, -tP.dot(tU)); if (tP.lengthSq() < 1e-6) tP.set(0, 0, 1); tP.normalize();
+      // 膝蓋／手肘彎的方向：在這條腿前後擺動的平面裡（垂直於「髖→腳」方向），後腳往前、前腳往後，再略往外。
+      // 不直接拿固定的極點去投影：腳往後伸時固定極點會和腿的方向重疊，手肘會一下翻過去（舊版前腳「啪」一下的原因）
+      tP.crossVectors(tU, tXv); if (L.pole[1] < 0) tP.negate(); tP.addScaledVector(tXv, Math.sign(L.x)*L.pole[0]*Math.abs(L.pole[1])); tP.addScaledVector(tU, -tP.dot(tU)); if (tP.lengthSq() < 1e-6) tP.set(0, 0, 1); tP.normalize();
       tK.copy(tU).multiplyScalar(a).addScaledVector(tP, h);                        // 膝蓋位置
       lg.up.quaternion.setFromUnitVectors(DOWN, tN.copy(tK).normalize());
       tT.copy(tU).multiplyScalar(d).sub(tK).normalize().applyQuaternion(tQ4.copy(lg.up.quaternion).invert());
@@ -468,7 +504,6 @@ class Dino {
       lg.up.updateMatrixWorld(true); lg.lo.getWorldQuaternion(tQ);
       lg.ft.quaternion.copy(tQ.invert()).multiply(tQ3);
     });
-    if (sagM > 0) this.sag = Math.min(0.6, this.sag + sagM*0.8); else if (sagS > 0 && this.sag > 0) this.sag = Math.max(0, this.sag - Math.min(sagS, 0.5)*0.04);   // 下一格用
   }
   setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); }
   dispose(){ this.skel.dispose(); this.mat.dispose(); }
@@ -518,8 +553,8 @@ scaleSp(TRI, 0.885);
   [2, 3].forEach(i => set(BRA, i, { x: (i === 3 ? -1 : 1) * 1.35, dy: -0.75, dz: 0.1, l1: 2.1, l2: 1.35, fh: 0.75, fl: 0.3, thMax: 0.4, pole: [0.1, -1], toe: 0.1 }));   // 肱骨 2.1、前臂約 1.3～1.4（待查）
   [TRI, BRA].forEach(sp => sp.legs.forEach(l => { const J = sp.J[l.at], tl = l.thMax*0.7, v = J[1] + l.dy - (l.fh*Math.cos(tl) + l.fl*Math.sin(tl)), L = l.l1 + l.l2; l.rch = Math.sqrt(Math.max(0, L*L - v*v)); }));   // 腳離原位水平方向最多能伸多遠（以落地時腳尖先著地的姿勢算）
   [TRI, BRA].forEach(sp => { let m = 0, z = 0; sp.J.forEach((j, i) => { const seg = i ? Math.hypot(j[0] - sp.J[i-1][0], j[1] - sp.J[i-1][1]) : 1, w = sp.prof[i][0]*sp.prof[i][1]*seg; m += w; z += w*(j[0] - sp.J[sp.hip][0]); }); sp.comZ = z/m; });   // 重心的前後位置（相對髖）
-  Object.assign(TRI, { walkV: 1.25, stride: 1.75, duty: 0.78, swingT: 0.5, sway: [0.32, 0.3], swayG: 1.8, fr: 0.08 });
-  Object.assign(BRA, { walkV: 1.15, stride: 2.6, duty: 0.78, swingT: 1.0, sway: [1.3, 0.9], swayG: 1.0, fr: 0.04 });
+  Object.assign(TRI, { turn: 0.6, walkV: 1.25, stride: 1.75, duty: 0.7, swingT: 0.5, swingMax: 0.8, settleT: 0.45, grazeV: 0.4, accUp: 0.7, accDn: 1.2, swayA: 0.08, swayB: 0.03, walkDrop: 0.1, fr: 0.08 });
+  Object.assign(BRA, { walkV: 1.15, stride: 2.6, duty: 0.7, swingT: 1.0, swingMax: 1.3, settleT: 0.75, grazeV: 0.4, accUp: 0.45, accDn: 0.8, swayA: 0.15, swayB: 0.06, walkDrop: 0.16, fr: 0.04 });
 })();
 
 /* ================= 比例表（公尺）與模型實際量到的值 =================

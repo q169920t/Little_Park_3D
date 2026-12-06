@@ -44,7 +44,7 @@ const VIEWS = [
   ['恐龍區近看', c => ({ dist: 45, pitch: 0.3, ...c.dino })],   // 三角龍活動範圍中央，4 隻恐龍大多在近級
   ['腕龍低角度', c => ({ dist: 60, pitch: 0.2, ...c.bra })]    // 林緣外側，低角度看腕龍和後面的森林（最壞情況）
 ];
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
+const browser = await chromium.launch({ ...(fs.existsSync('/usr/bin/google-chrome') ? { executablePath: '/usr/bin/google-chrome' } : {}), args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
 const out = {};
 for (const gfx of ['hi', 'eco']){
   const ctx = await browser.newContext({ viewport: { width: 414, height: 896 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
