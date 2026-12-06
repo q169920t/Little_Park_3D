@@ -516,8 +516,17 @@ function build(W, opt){
     for (const k in S){ n += S[k].n; for (let t = 0; t < S[k].m.length; t += 16) sum += S[k].m[t + 12] * 1.3 + S[k].m[t + 14] * 0.7; }
     return { n, sum: Math.round(sum * 1000) / 1000 };
   }
+  // 恐龍用：這一塊裡所有樹的位置與高度（只看 seed 和塊座標，不管畫出來沒有，結果都一樣；和 debugChunk 同原則）。分段執行，最後 return 清單
+  function* treeChunk(i, j){
+    const c = { i, j, key: -1, x0: -HALF + i * CHK, z0: -HALF + j * CHK, done: 0, hs: null, D: null, st: [null, null, null, null] };
+    yield* prep(c); const keep = stats.plants; yield* grow(c, 1); stats.plants = keep;
+    const S = c.st[1], out = [];
+    for (const k in S){ const K = byKey[k]; if (!K.tree) continue; const C = S[k], M = C.m;
+      for (let q = 0; q < C.n; q++){ const cr = K.crowns[C.v[q]], s = M[q * 16 + 5]; out.push({ x: M[q * 16 + 12], y: M[q * 16 + 13], z: M[q * 16 + 14], h: (cr.y + cr.h) * s, key: k }); } }
+    return out;
+  }
   setEco(eco);
-  return { group, update, prime, setEco, dispose, stats, pending: () => pendingN + (cur ? 1 : 0), debugChunk, get total(){ return stats.plants; } };
+  return { group, update, prime, setEco, dispose, stats, treeChunk, pending: () => pendingN + (cur ? 1 : 0), debugChunk, get total(){ return stats.plants; } };
 }
 PK.plants = { build, SPECIES };
 })();

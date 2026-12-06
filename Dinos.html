@@ -1,0 +1,687 @@
+<script>
+/* 小園長：恐龍（第 1 階段 1-A）— 三角龍 3 隻、腕龍 1 隻
+   做法照 specs/20261206小園長_1-A恐龍預覽.html（使用者採用的原型）：
+   - 一隻恐龍＝一個會彎曲的網格（SkinnedMesh，頂點顏色），近級畫 2 次（本體＋影子），中、遠級 1 次，所以每隻最多 3 次繪製；
+   - 腳用兩節反向運算（IK）貼地，站著的腳釘住不滑；行為是簡單的狀態機（走、吃、張望、趴下），三角龍成群、腕龍吃樹頂；
+   - 地面高度用 W.hAt；大樹的位置用 PK.plants 的 treeChunk（只看 seed，畫出來沒有都一樣）；
+   - 恐龍的位置與狀態不存檔，每次開遊戲依 seed 重新擺（擺放也算「島的生成方式」，家人開始玩之後要凍結）；
+   - 距離、面數預算都從 PK.budget.dino 讀。 */
+(() => {
+'use strict';
+const PK = window.PK;
+const { clamp } = PK.util;
+const V3 = THREE.Vector3;
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const smooth = t => t*t*(3-2*t);
+const wrapA = a => { while (a > Math.PI) a -= 2*Math.PI; while (a < -Math.PI) a += 2*Math.PI; return a; };
+const col = h => new THREE.Color(h);
+
+/* ================= 物種參數檔 =================
+   J：脊椎關節（尾尖→頭），[前後 z, 高度 y]，hip 是骨盆（根骨）
+   prof：每個關節處身體的 [半寬, 半高, 上下位移]
+   legs：腳的接點、長度（大腿、小腿、腳掌高）、粗細、膝蓋方向（1 往前、-1 往後）、步伐相位 */
+const TRI = {
+  key: 'tri', name: '三角龍',
+  J: [[-4.3,1.25],[-3.4,1.6],[-2.5,1.92],[-1.6,2.18],[-0.8,2.33],[0,2.38],[1.15,2.42],[2.25,2.18],[2.95,1.98],[3.45,1.86]],
+  hip: 5, shoulder: 7,
+  prof: [[.1,.12,0],[.26,.3,0],[.42,.46,0],[.6,.62,-.03],[.8,.82,-.08],[1.06,.98,-.16],[1.14,1.08,-.32],[1.0,.98,-.3],[.6,.64,-.1],[.42,.48,-.02]],
+  flat: .82, stripe: 2.3,
+  legs: [
+    { at: 5, x:  .78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: 0 },
+    { at: 5, x: -.78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: .5 },
+    { at: 7, x:  .72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .25 },
+    { at: 7, x: -.72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .75 },
+  ],
+  neck: [[8,.75]], headW: .3, tail: [4,3,2,1], bellyDrop: .2,
+  skull: [[-.35,.4,.42,.06],[.1,.46,.5,.02],[.6,.4,.44,-.08],[1.05,.3,.34,-.22],[1.45,.18,.24,-.36],[1.75,.08,.12,-.46],[1.85,.02,.03,-.5]],
+  beakZ: 1.25,
+  jawPivot: [0,-.28,.2], jaw: [[.15,.32,.15,-.36],[.7,.27,.13,-.48],[1.25,.16,.1,-.58],[1.6,.05,.05,-.62]],
+  horns: [{ b: [.24,.36,.45], d: [.13,.5,1], len: 1.05, r: .1 }, { b: [-.24,.36,.45], d: [-.13,.5,1], len: 1.05, r: .1 }, { b: [0,.02,1.3], d: [0,1,.45], len: .32, r: .09 }],
+  frill: { c: [0,.28,-.2], v: [0,.75,-.66], W: 1.05, H: 1.0, span: 1.85, sc: .08, th: .08 },
+  eye: [.38,.16,.62], eyeR: .075,
+  C: { back: col('#6f6b4e'), side: col('#958a64'), belly: col('#c4b48e'), leg: col('#7d7356'), foot: col('#5a5140'),
+       frill: col('#a88f62'), frillEdge: col('#63513a'), horn: col('#dcd1b2'), hornTip: col('#5e5444'), beak: col('#3b3832'), eye: col('#15110d') },
+  lods: [{ bs: 18, bm: 42, ls: 10, legS: [0,.5,1,1.5,2,2.5,3,3.5,4], h: 0 },
+         { bs: 10, bm: 20, ls: 6,  legS: [0,1,2,3,4], h: 1 },
+         { bs: 6,  bm: 10, ls: 4,  legS: [.6,2,4], h: 2 }],
+  walkV: 1.0, stride: 1.6, swingT: .3, duty: .68, lift: .22, turn: .9, bodyR: 1.6, lieDrop: 1.05, lieFootZ: .7,
+  grazeP: .95, restP: .3, camY: 1.8, camD: 17, rad: 6,
+};
+const BRA = {
+  key: 'bra', name: '腕龍',
+  J: [[-11.5,2.0],[-9.6,2.65],[-7.7,3.3],[-5.8,3.9],[-4.0,4.4],[-2.1,4.75],[0,4.9],[2.0,5.35],[3.9,5.85],[4.9,6.9],[5.8,8.1],[6.6,9.3],[7.3,10.5],[7.9,11.5],[8.35,12.1]],
+  hip: 6, shoulder: 8,
+  prof: [[.14,.15,0],[.32,.34,0],[.52,.55,0],[.75,.78,-.02],[1.0,1.02,-.06],[1.25,1.25,-.12],[1.45,1.45,-.25],[1.58,1.7,-.55],[1.42,1.55,-.45],[.95,1.0,-.15],[.68,.7,-.04],[.55,.56,0],[.46,.46,0],[.4,.38,0],[.33,.32,0]],
+  flat: .85, stripe: 1.1,
+  legs: [
+    { at: 6, x:  1.05, dy: -.6,  dz: -.1, l1: 2.05, l2: 1.9, fh: .35, r: [.8,.86,.62,.54,.64], knee:  1, off: 0 },
+    { at: 6, x: -1.05, dy: -.6,  dz: -.1, l1: 2.05, l2: 1.9, fh: .35, r: [.8,.86,.62,.54,.64], knee:  1, off: .5 },
+    { at: 8, x:  1.0,  dy: -.75, dz: .1,  l1: 2.55, l2: 2.4, fh: .3,  r: [.7,.74,.54,.47,.56], knee: -1, off: .25 },
+    { at: 8, x: -1.0,  dy: -.75, dz: .1,  l1: 2.55, l2: 2.4, fh: .3,  r: [.7,.74,.54,.47,.56], knee: -1, off: .75 },
+  ],
+  neck: [[9,.24],[10,.2],[11,.2],[12,.18],[13,.18]], headW: -.7, tail: [5,4,3,2,1], bellyDrop: .3,
+  skull: [[-.3,.25,.28,0],[.1,.28,.36,.1],[.45,.25,.27,0],[.8,.19,.17,-.1],[1.05,.13,.1,-.13],[1.15,.05,.04,-.14]],
+  beakZ: 0,
+  jawPivot: [0,-.18,.05], jaw: [[.05,.2,.1,-.24],[.6,.16,.08,-.25],[1.05,.1,.05,-.22]],
+  horns: [], frill: null,
+  eye: [.24,.12,.22], eyeR: .06,
+  C: { back: col('#6c705e'), side: col('#99947a'), belly: col('#c2b99c'), leg: col('#837e69'), foot: col('#5a5648'),
+       beak: col('#6d6955'), eye: col('#15110d') },
+  lods: [{ bs: 20, bm: 64, ls: 12, legS: [0,.5,1,1.5,2,2.5,3,3.5,4], h: 0 },
+         { bs: 11, bm: 28, ls: 7,  legS: [0,1,2,3,4], h: 1 },
+         { bs: 6,  bm: 12, ls: 4,  legS: [.6,2,4], h: 2 }],
+  walkV: 0.9, stride: 2.8, swingT: .5, duty: .72, lift: .4, turn: .45, bodyR: 2.4, lieDrop: 2.6, lieFootZ: 1.3,
+  browseP: -.22, restP: .5, camY: 6, camD: 42, rad: 14, reach: 10.6,
+};
+
+/* ================= 網格產生工具 ================= */
+class Builder {
+  constructor(){ this.pos = []; this.col = []; this.si = []; this.sw = []; this.idx = []; }
+  v(p, c, si, sw){ this.pos.push(p.x, p.y, p.z); this.col.push(c.r, c.g, c.b); this.si.push(...si); this.sw.push(...sw); return this.pos.length/3 - 1; }
+  tri(a, b, c){ this.idx.push(a, b, c); }
+  P(i){ return new V3(this.pos[i*3], this.pos[i*3+1], this.pos[i*3+2]); }
+  triOut(a, b, c, dir){ const A = this.P(a); const n = this.P(b).sub(A).cross(this.P(c).sub(A)); if (n.dot(dir) >= 0) this.tri(a, b, c); else this.tri(a, c, b); }
+  geo(seed){
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    g.setIndex(this.idx);
+    const ng = g.toNonIndexed(); const c = ng.attributes.color; const R = mulberry32(seed);
+    for (let i = 0; i < c.count; i += 3){ const j = 0.94 + R()*0.12; for (let q = 0; q < 3; q++) c.setXYZ(i+q, c.getX(i+q)*j, c.getY(i+q)*j, c.getZ(i+q)*j); }
+    ng.computeVertexNormals(); ng.computeBoundingSphere();
+    return ng;
+  }
+}
+function packW(list){
+  const m = new Map(); for (const [b, w] of list) if (w > 1e-4) m.set(b, (m.get(b) || 0) + w);
+  const e = [...m].sort((a, b) => b[1] - a[1]).slice(0, 4); let s = 0; e.forEach(x => s += x[1]);
+  const si = [0,0,0,0], sw = [0,0,0,0]; e.forEach((x, k) => { si[k] = x[0]; sw[k] = x[1]/s; }); return [si, sw];
+}
+// 沿著一條鏈的權重：每段屬於一根骨頭，只在關節附近和隔壁的骨頭混合，彎曲才平順
+function chainW(s, n, own, band, endBone){
+  const i = Math.min(n-2, Math.max(0, Math.floor(s))), f = s - i, o = own(i);
+  if (f < band && i > 0){ const w = 0.5*(1 - f/band); return [[o, 1-w], [own(i-1), w]]; }
+  if (f > 1-band){ const ot = i < n-2 ? own(i+1) : endBone; if (ot != null){ const w = 0.5*(f-(1-band))/band; return [[o, 1-w], [ot, w]]; } }
+  return [[o, 1]];
+}
+function cr(a, b, c, d, t){ const t2 = t*t, t3 = t2*t; return 0.5*((2*b) + (-a+c)*t + (2*a-5*b+4*c-d)*t2 + (-a+3*b-3*c+d)*t3); }
+function sampleArr(arr, s){ const n = arr.length, i = Math.min(n-2, Math.max(0, Math.floor(s))), t = s - i; return cr(arr[Math.max(0, i-1)], arr[i], arr[i+1], arr[Math.min(n-1, i+2)], t); }
+// 放樣：一串截面（中心、半寬、半高）連成管子；方向用平行移動，不會扭轉
+function loft(B, secs, sides, wFn, cFn, capA, capB){
+  const n = secs.length, rings = []; let side = null; const tmpC = new THREE.Color();
+  for (let k = 0; k < n; k++){
+    const t = secs[Math.min(n-1, k+1)].c.clone().sub(secs[Math.max(0, k-1)].c).normalize();
+    if (!side){ const ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0); side = new V3().crossVectors(ref, t).normalize(); }
+    else side.sub(t.clone().multiplyScalar(side.dot(t))).normalize();
+    const up = new V3().crossVectors(t, side).normalize();
+    const S = secs[k], ring = [];
+    for (let j = 0; j < sides; j++){
+      const a = j/sides*Math.PI*2, ca = Math.cos(a), sa = Math.sin(a);
+      const p = S.c.clone().addScaledVector(side, ca*S.rw).addScaledVector(up, sa*S.rh*(sa < 0 ? S.flat : 1));
+      const [si, sw] = wFn(k, ca, sa); cFn(k, ca, sa, p, tmpC);
+      ring.push(B.v(p, tmpC, si, sw));
+    }
+    rings.push({ ring, t });
+  }
+  for (let k = 0; k < n-1; k++){ const r0 = rings[k].ring, r1 = rings[k+1].ring;
+    for (let j = 0; j < sides; j++){ const j1 = (j+1) % sides; B.tri(r0[j], r0[j1], r1[j]); B.tri(r0[j1], r1[j1], r1[j]); } }
+  const cap = (k, dir) => {
+    const [si, sw] = wFn(k, 0, 0); cFn(k, 0, 0, secs[k].c, tmpC);
+    const c = B.v(secs[k].c, tmpC, si, sw), r = rings[k].ring;
+    for (let j = 0; j < sides; j++) B.triOut(c, r[j], r[(j+1) % sides], dir);
+  };
+  if (capA) cap(0, rings[0].t.clone().negate());
+  if (capB) cap(n-1, rings[n-1].t.clone());
+}
+function cone(B, base, dir, len, r, sides, w, c0, c1){
+  const t = dir.clone().normalize(), ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  const sd = new V3().crossVectors(ref, t).normalize(), up = new V3().crossVectors(t, sd);
+  const ring = [];
+  for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; ring.push(B.v(base.clone().addScaledVector(sd, Math.cos(a)*r).addScaledVector(up, Math.sin(a)*r), c0, ...w)); }
+  const tip = B.v(base.clone().addScaledVector(t, len), c1, ...w);
+  for (let j = 0; j < sides; j++) B.tri(ring[j], ring[(j+1) % sides], tip);
+}
+function octa(B, c, r, w, color){
+  const ax = [new V3(r,0,0), new V3(-r,0,0), new V3(0,r,0), new V3(0,-r,0), new V3(0,0,r), new V3(0,0,-r)];
+  const id = ax.map(a => B.v(c.clone().add(a), color, ...w));
+  for (const x of [0,1]) for (const y of [2,3]) for (const z of [4,5]) B.triOut(id[x], id[y], id[z], ax[x].clone().add(ax[y]).add(ax[z]));
+}
+function bodyColor(sp, sa, p, o){
+  const C = sp.C;
+  if (sa < 0) o.copy(C.side).lerp(C.belly, Math.min(1, -sa*1.25)); else o.copy(C.side).lerp(C.back, Math.min(1, sa*1.1));
+  if (sa > 0.15){ const st = Math.sin(p.z*sp.stripe + Math.sin(p.z*0.9 + p.x*2)*1.2); if (st > 0.35) o.multiplyScalar(1 - 0.16*Math.min(1, (sa-0.15)*2)); }
+  o.multiplyScalar(1 + 0.05*Math.sin(p.x*5.1 + p.z*3.7)*Math.sin(p.z*4.3 - p.y*3.1));
+}
+
+/* 骨頭順序（網格和骨架共用）：脊椎 0..n-1、腹部 n、下顎 n+1、眼睛 n+2/n+3、四條腿各 3 根（大腿、小腿、腳掌） */
+function buildGeo(sp, L, seed){
+  const B = new Builder(), n = sp.J.length, hip = sp.hip;
+  const J = sp.J.map(([z, y]) => new V3(0, y, z));
+  const own = i => i >= hip ? i : i+1;
+  const bellyB = n, jawB = n+1, legB = k => n+4+k*3, hb = n-1;
+  // 身體與尾巴、脖子
+  const Jz = J.map(v => v.z), Jy = J.map(v => v.y), P0 = sp.prof.map(p => p[0]), P1 = sp.prof.map(p => p[1]), P2 = sp.prof.map(p => p[2]);
+  const sv = [], secs = [];
+  for (let k = 0; k < L.bm; k++){
+    const s = k/(L.bm-1)*(n-1); sv.push(s);
+    secs.push({ c: new V3(0, sampleArr(Jy, s) + sampleArr(P2, s), sampleArr(Jz, s)), rw: Math.max(.03, sampleArr(P0, s)), rh: Math.max(.03, sampleArr(P1, s)), flat: sp.flat });
+  }
+  loft(B, secs, L.bs, (k, ca, sa) => {
+    const s = sv[k], list = chainW(s, n, own, .35, hb).map(x => x.slice());
+    const bf = (s > hip && s < hip + 2.2) ? Math.sin((s - hip)/2.2*Math.PI) : 0;
+    if (bf > 0 && sa < 0){ const wb = 0.5*bf*(-sa); list.forEach(x => x[1] *= 1 - wb); list.push([bellyB, wb]); }
+    return packW(list);
+  }, (k, ca, sa, p, o) => bodyColor(sp, sa, p, o), true, true);
+  // 腿
+  sp.legs.forEach((lg, li) => {
+    const at = J[lg.at], sock = new V3(lg.x, at.y + lg.dy, at.z + lg.dz);
+    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, lg.fl))];   // 腳掌：從腳踝斜向前下到趾尖（能轉動的一節）
+    const bones = [lg.at, legB(li), legB(li)+1, legB(li)+2];
+    const ss = L.legS;
+    const sec = ss.map(s => { const i = Math.min(3, Math.floor(s)), t = s - i, j = Math.min(4, i+1);
+      const r = lg.r[i] + (lg.r[j] - lg.r[i])*t; return { c: pts[i].clone().lerp(pts[j], t), rw: r*.92, rh: r, flat: 1 }; });
+    loft(B, sec, L.ls, k => packW(chainW(ss[k], 5, i => bones[i], .22, bones[3])), (k, ca, sa, p, o) => {
+      const s = ss[k]; o.copy(sp.C.side).lerp(sp.C.leg, Math.min(1, s/2)); if (s > 3) o.lerp(sp.C.foot, Math.min(1, (s-3)*1.5));
+      o.multiplyScalar(1 + 0.04*Math.sin(p.y*6 + ca*2));
+    }, false, true);
+  });
+  // 頭
+  const Hd = J[hb], hw = packW([[hb, 1]]);
+  const skI = sp.skull.map((_, i) => i).filter((i, _, a) => L.h === 0 || (L.h === 1 ? (i % 2 === 0 || i === a.length-1) : (i === 0 || i === a.length-1 || i === (a.length >> 1))));
+  loft(B, skI.map(i => { const r = sp.skull[i]; return { c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: .9 }; }), [12,8,5][L.h], () => hw,
+    (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.back, Math.max(0, sa)*0.7); const z = p.z - Hd.z; if (sp.beakZ && z > sp.beakZ) o.lerp(sp.C.beak, Math.min(1, (z - sp.beakZ)*2.5)); }, true, true);
+  if (L.h < 2){
+    const jw = packW([[jawB, 1]]);
+    loft(B, sp.jaw.map(r => ({ c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: 1 })), [8,5][L.h], () => jw,
+      (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.belly, Math.max(0, -sa)*0.6); if (sp.beakZ && k >= 2) o.lerp(sp.C.beak, .7); }, false, true);
+  }
+  for (const h of sp.horns) cone(B, Hd.clone().add(new V3(...h.b)), new V3(...h.d), h.len, h.r, [8,5,3][L.h], hw, sp.C.horn, sp.C.hornTip);
+  if (sp.frill){
+    const F = sp.frill, K = [28,14,8][L.h];
+    const c = Hd.clone().add(new V3(...F.c)), U = new V3(1, 0, 0), Vv = new V3(...F.v).normalize(), N = new V3().crossVectors(U, Vv).normalize(), half = F.th/2;
+    const pts = [];
+    for (let j = 0; j <= K; j++){ const ph = -F.span + 2*F.span*j/K, k = 1 + ((L.h < 2 && j % 2) ? F.sc : 0);
+      pts.push(c.clone().addScaledVector(U, Math.sin(ph)*F.W*k).addScaledVector(Vv, Math.cos(ph)*F.H*k)); }
+    const cf = B.v(c.clone().addScaledVector(N, half), sp.C.frill, ...hw), cb = B.v(c.clone().addScaledVector(N, -half), sp.C.frill, ...hw);
+    const fr = pts.map(p => B.v(p.clone().addScaledVector(N, half), sp.C.frillEdge, ...hw));
+    const bk = pts.map(p => B.v(p.clone().addScaledVector(N, -half), sp.C.frillEdge, ...hw));
+    for (let j = 0; j < K; j++){
+      B.triOut(cf, fr[j], fr[j+1], N); B.triOut(cb, bk[j], bk[j+1], N.clone().negate());
+      const m = pts[j].clone().add(pts[j+1]).multiplyScalar(.5).sub(c);
+      B.triOut(fr[j], bk[j], bk[j+1], m); B.triOut(fr[j], bk[j+1], fr[j+1], m);
+    }
+  }
+  if (L.h < 2) [-1, 1].forEach((sg, e) => octa(B, Hd.clone().add(new V3(sg*sp.eye[0], sp.eye[1], sp.eye[2])), sp.eyeR, packW([[n+2+e, 1]]), sp.C.eye));
+  return B.geo(seed);
+}
+
+function buildRig(sp){
+  const n = sp.J.length, J = sp.J.map(([z, y]) => new V3(0, y, z)), bones = [];
+  for (let i = 0; i < n; i++) bones.push(new THREE.Bone());
+  for (let i = 0; i < n; i++){
+    const par = i > sp.hip ? i-1 : (i < sp.hip ? i+1 : -1);
+    if (par < 0) bones[i].position.copy(J[i]); else { bones[i].position.subVectors(J[i], J[par]); bones[par].add(bones[i]); }
+  }
+  const belly = new THREE.Bone(); belly.position.set(0, -sp.bellyDrop, 0); bones[sp.hip+1].add(belly); bones.push(belly);
+  const head = bones[n-1];
+  const jaw = new THREE.Bone(); jaw.position.set(...sp.jawPivot); head.add(jaw); bones.push(jaw);
+  const eyes = [-1, 1].map(sg => { const b = new THREE.Bone(); b.position.set(sg*sp.eye[0], sp.eye[1], sp.eye[2]); head.add(b); bones.push(b); return b; });
+  const legs = sp.legs.map(L => {
+    const par = bones[L.at], up = new THREE.Bone(), lo = new THREE.Bone(), ft = new THREE.Bone();
+    up.position.set(L.x, L.dy, L.dz); par.add(up); lo.position.set(0, -L.l1, 0); up.add(lo); ft.position.set(0, -L.l2, 0); lo.add(ft);
+    bones.push(up, lo, ft);
+    return { L, par, up, lo, ft, sx: L.x, sz: J[L.at].z + L.dz };
+  });
+  return { bones, root: bones[sp.hip], head, belly, jaw, eyes, legs };
+}
+
+/* ================= 恐龍（遊戲用） ================= */
+const DB = PK.budget.dino;
+const GEOS = {}, TRIS = {};
+function geoms(sp){
+  if (!GEOS[sp.key]){
+    GEOS[sp.key] = sp.lods.map((L, i) => buildGeo(sp, L, 100 + i));
+    TRIS[sp.key] = GEOS[sp.key].map(g => g.attributes.position.count/3);
+    TRIS[sp.key].forEach((t, i) => PK.perf.warn(sp.name + ['近', '中', '遠'][i] + '級', t, DB.unit[sp.key][i]));
+  }
+  return GEOS[sp.key];
+}
+const LABEL = { walk: '散步', graze: '吃草', browse: '吃樹葉', idle: '張望', rest: '趴下休息', face: '轉向' };
+const tA = new V3(), tB = new V3(), tU = new V3(), tP = new V3(), tK = new V3(), tN = new V3(), tT = new V3(), DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
+const tQ = new THREE.Quaternion(), tQ2 = new THREE.Quaternion(), tQ3 = new THREE.Quaternion(), tQ4 = new THREE.Quaternion(), tQx = new THREE.Quaternion(), tQi = new THREE.Quaternion(), tV = new V3(), RIGHT = new V3(1, 0, 0);
+
+/* ---------- 入口區：只看 seed 挑一塊平原 ----------
+   挑「旁邊森林最濃」的平原（腕龍要有林緣）；三角龍的 60×60 公尺範圍放在平原背離森林的一側，
+   朝森林的一側留給 1-B 的遊客中心、停機坪；腕龍站在林緣外側。 */
+function pickSite(W){
+  let best = null;
+  for (const p of W.feat.plains){
+    let sum = 0, ux = 0, uz = 0;
+    for (let k = 0; k < 16; k++){
+      const a = k / 16 * Math.PI * 2, c = Math.cos(a), s = Math.sin(a); let f = 0;
+      for (const r of [110, 140, 170, 200]) f += W.forest(p.x + c * r, p.z + s * r);
+      sum += f; ux += f * c; uz += f * s;
+    }
+    const sc = sum - Math.hypot(p.x, p.z) * 0.0005;
+    if (!best || sc > best.sc){ const n = Math.hypot(ux, uz) || 1; best = { p, sc, ux: ux / n, uz: uz / n }; }
+  }
+  const p = best.p, ux = best.ux, uz = best.uz;
+  let er = 0; for (let r = 100; r <= 260; r += 4) if (W.forest(p.x + ux * r, p.z + uz * r) > 0.35){ er = r; break; }
+  if (!er) er = 170;
+  const E = { x: p.x + ux * (er - 14), z: p.z + uz * (er - 14) };   // 腕龍活動中心：林緣外側
+  return { plain: { x: p.x, z: p.z, r0: p.r0 }, u: { x: ux, z: uz }, area: { x: p.x - ux * 28, z: p.z - uz * 28, half: 30 }, build: { x: p.x + ux * 36, z: p.z + uz * 36 }, edge: E };
+}
+
+/* ---------- 一隻恐龍 ---------- */
+class Dino {
+  constructor(D, sp, x, z, yaw, tint, name, id){
+    Object.assign(this, { D, sp, x, z, yaw, name, id, speed: 0, state: 'idle', t: 1 + id, phase: id*0.37 % 1, lie: 0, sag: 0, np: 0, hy: 0, hyT: 0, pitch: 0,
+      tx: x, tz: z, swx: 0, swz: 0, cyc: 0, goal: null, tree: null, blink: 2 + id, lookT: 0, lod: 0, frame: 0, dist: 1e9, hidden: true, acc: 0, R: mulberry32(50 + id) });
+    this.g = new THREE.Group(); D.group.add(this.g);
+    this.rig = buildRig(sp); this.g.add(this.rig.root);
+    this.g.updateMatrixWorld(true);
+    this.skel = new THREE.Skeleton(this.rig.bones);
+    this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, color: tint });
+    this.meshes = geoms(sp).map((geo, i) => { const m = new THREE.SkinnedMesh(geo, this.mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; m.name = sp.key + id + ':' + i; this.g.add(m); m.bind(this.skel); return m; });
+    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), sw: false, u: 0, th: 0, th0: 0 }));
+    this.sphere = new THREE.Sphere(new V3(), sp.rad + 2);
+    this.setLod(0); this.pose(0); this.g.visible = false;
+  }
+  neutral(lg, out){
+    const ta = (lg.L.toe || 0)*Math.sign(lg.L.x), lz = lg.sz + lg.L.fl*Math.cos(ta) + this.lie*this.sp.lieFootZ*(lg.L.knee > 0 ? -1 : 1), lx = lg.sx*(1 + this.lie*0.35) + lg.L.fl*Math.sin(ta), c = Math.cos(this.yaw), s = Math.sin(this.yaw);   // 腳點＝趾尖著地的位置（腳踝在它後上方）
+    out.set(this.x + c*lx + s*lz, 0, this.z - s*lx + c*lz); out.y = this.D.H(out.x, out.z); return out;
+  }
+  rand(a, b){ return a + this.R()*(b - a); }
+  setState(st, t){ this.state = st; this.t = t; }
+
+  /* ---------- 行為 ---------- */
+  think(){
+    const sp = this.sp, D = this.D, r = this.R();
+    if (this.state === 'rest'){ this.setState('idle', this.rand(3, 5)); return; }
+    if (sp.key === 'tri'){
+      const A = D.site.area, herd = D.dinos.filter(d => d.sp.key === 'tri'), hx = herd.reduce((a, d) => a + d.x, 0)/herd.length, hz = herd.reduce((a, d) => a + d.z, 0)/herd.length;
+      if (Math.hypot(this.x - hx, this.z - hz) > 14) return this.walkTo(hx + this.rand(-5, 5), hz + this.rand(-5, 5));
+      if (r < .42) return this.setState('graze', this.rand(8, 16));
+      if (r < .76){ let x, z, k = 0; do { x = clamp(hx + this.rand(-13, 13), A.x - A.half + 5, A.x + A.half - 5); z = clamp(hz + this.rand(-13, 13), A.z - A.half + 5, A.z + A.half - 5); } while (k++ < 20 && D.blocked(x, z, 5)); return this.walkTo(x, z); }
+      if (r < .94) return this.setState('idle', this.rand(3, 7));
+      return this.setState('rest', this.rand(18, 30));
+    } else {
+      if (r < .6 && D.browse.length){ const opts = D.browse.filter(t => t !== this.tree), t = opts.length ? opts[Math.floor(this.R()*opts.length)] : D.browse[0];
+        this.tree = t; this.goal = 'browse'; return this.walkTo(t.sx, t.sz); }
+      if (r < .9) return this.setState('idle', this.rand(4, 8));
+      return this.setState('rest', this.rand(18, 26));
+    }
+  }
+  walkTo(x, z){ this.tx = x; this.tz = z; this.setState('walk', 60); }
+
+  steer(dt, tx, tz, vmax){
+    const sp = this.sp, D = this.D;
+    let dx = tx - this.x, dz = tz - this.z; const dist = Math.hypot(dx, dz) || 1; dx /= dist; dz /= dist;
+    const fx = this.x + Math.sin(this.yaw)*sp.bodyR, fz = this.z + Math.cos(this.yaw)*sp.bodyR;
+    const push = (ox, oz, rr) => { for (const [px, pz] of [[this.x, this.z], [fx, fz]]){ const ex = px - ox, ez = pz - oz, d = Math.hypot(ex, ez) || 1, R = rr + sp.bodyR + 2;
+      if (d < R + 3){ const k = (R + 3 - d)/3*1.5; dx += ex/d*k; dz += ez/d*k; } } };
+    for (const o of D.obs) if (Math.abs(o.x - this.x) < 14 && Math.abs(o.z - this.z) < 14) push(o.x, o.z, o.r);
+    for (const d of D.dinos) if (d !== this) push(d.x, d.z, d.sp.bodyR*0.6);
+    const want = Math.atan2(dx, dz), dy = wrapA(want - this.yaw);
+    const tr = sp.turn*(1 - 0.65*clamp(this.speed/sp.walkV, 0, 1));   // 走得越快轉彎越慢（腳才跟得上）
+    this.yaw = wrapA(this.yaw + clamp(dy, -tr*dt, tr*dt));
+    const vT = vmax*Math.max(0.2, Math.cos(dy))*clamp(dist/2, 0.3, 1);
+    this.speed += (vT - this.speed)*Math.min(1, dt*1.5);
+    return dist;
+  }
+  behave(dt, time){
+    const sp = this.sp, D = this.D, A = D.site.area;
+    this.t -= dt; if (this.t <= 0) this.think();
+    if (this.state === 'walk'){
+      if (this.lie > 0.05){ this.speed *= 0.9; }
+      else { const d = this.steer(dt, this.tx, this.tz, sp.walkV);
+        if (d < 1.3){ this.speed = 0; if (this.goal === 'browse'){ this.goal = null; this.setState('face', 6); } else this.think(); } }
+    } else if (this.state === 'face'){
+      const want = Math.atan2(this.tree.x - this.x, this.tree.z - this.z), dy = wrapA(want - this.yaw);
+      this.yaw = wrapA(this.yaw + clamp(dy, -sp.turn*0.6*dt, sp.turn*0.6*dt)); this.speed = 0;
+      if (Math.abs(dy) < 0.05) this.setState('browse', this.rand(10, 18));
+    } else if (this.state === 'graze'){
+      const shuffle = Math.sin(time*0.35 + this.id*2.1) > 0.55;
+      if (shuffle){ const ax = this.x + Math.sin(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4, az = this.z + Math.cos(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4;
+        this.steer(dt, Math.abs(ax - A.x) > A.half-4 ? A.x : ax, Math.abs(az - A.z) > A.half-4 ? A.z : az, 0.35); }
+      else this.speed *= Math.max(0, 1 - dt*2);
+    } else this.speed *= Math.max(0, 1 - dt*3);
+    this.x += Math.sin(this.yaw)*this.speed*dt; this.z += Math.cos(this.yaw)*this.speed*dt;
+    // 不穿過樹幹、不和同伴重疊、三角龍不出範圍
+    for (const o of D.obs){ if (Math.abs(o.x - this.x) > 12 || Math.abs(o.z - this.z) > 12) continue; const ex = this.x - o.x, ez = this.z - o.z, d = Math.hypot(ex, ez), R = o.r + sp.bodyR*0.7; if (d < R && d > 0){ this.x = o.x + ex/d*R; this.z = o.z + ez/d*R; } }
+    for (const d of D.dinos) if (d !== this){ const ex = this.x - d.x, ez = this.z - d.z, dd = Math.hypot(ex, ez), R = (sp.bodyR + d.sp.bodyR)*0.8; if (dd < R && dd > 0){ this.x += ex/dd*(R - dd)*0.5; this.z += ez/dd*(R - dd)*0.5; } }
+    if (sp.key === 'tri'){ this.x = clamp(this.x, A.x - A.half + 2.5, A.x + A.half - 2.5); this.z = clamp(this.z, A.z - A.half + 2.5, A.z + A.half - 2.5); }
+    // 趴下
+    const lieT = this.state === 'rest' ? 1 : 0; this.lie += clamp(lieT - this.lie, -dt*0.4, dt*0.4);
+    // 脖子與轉頭
+    let npT = 0.05;
+    if (this.state === 'graze') npT = sp.grazeP + 0.06*Math.sin(time*0.7 + this.id);
+    else if (this.state === 'browse') npT = sp.browseP + 0.05*Math.sin(time*0.8 + this.id);
+    else if (this.state === 'rest') npT = sp.restP;
+    else if (this.state === 'idle') npT = -0.05;
+    this.np += (npT - this.np)*Math.min(1, dt*1.4);
+    this.lookT -= dt;
+    if (this.lookT <= 0){
+      this.lookT = this.rand(1.5, 3.5);
+      const cp = D.cam, cd = Math.hypot(cp.x - this.x, cp.z - this.z);
+      if (this.state === 'idle' && cd < 50 && this.R() < 0.6) this.hyT = clamp(wrapA(Math.atan2(cp.x - this.x, cp.z - this.z) - this.yaw), -1, 1);
+      else this.hyT = this.state === 'walk' ? 0 : this.rand(-0.6, 0.6);
+    }
+    this.hy += (this.hyT - this.hy)*Math.min(1, dt*1.8);
+    this.blink -= dt; if (this.blink < -0.13) this.blink = this.rand(2, 6);
+  }
+
+  /* ---------- 腳步：站著的腳釘在地上；離原位太遠的那隻腳才跨步（一次一隻，落後太多才允許兩隻） ---------- */
+  stepFeet(dt){
+    const sp = this.sp, H = this.D.H, dx = Math.sin(this.yaw), dz = Math.cos(this.yaw), sched = this.speed > sp.walkV*0.5;   // 走得夠快才照步伐相位排程；慢慢挪（吃草時）改成「離原位太遠的腳才跨一步」
+    this.cyc += this.speed/sp.stride*dt; this.phase = this.cyc % 1;
+    const lead = sp.stride*sp.duty*0.5;   // 落地時腳在原位前面多遠（身體在站立期間會往前走 stride×duty）
+    let nsw = 0;
+    this.rig.legs.forEach((lg, i) => {
+      const f = this.feet[i]; if (!f.sw) return;
+      f.u += (f.mv && sched) ? (this.speed/sp.stride*dt)/(1 - sp.duty) : dt/f.dur; const u = Math.min(1, f.u);   // 走路時腳的擺動跟著步伐相位走（快慢都剛好在下一隻腳抬起前落地）
+      this.neutral(lg, tA); const ld = f.mv ? lead : 0; tA.x += dx*ld; tA.z += dz*ld;
+      f.p.lerpVectors(f.s, tA, smooth(u)); f.p.y = H(f.p.x, f.p.z) + sp.lift*Math.sin(Math.PI*u)*(1 - this.lie*0.7);
+      if (f.u >= 1){ f.sw = false; f.p.y = H(f.p.x, f.p.z); if (this.D.onStep) this.D.onStep(this, i, f.p); } else nsw++;
+    });
+    const lift = (i, mv, why) => { if (this.D.why) this.D.why[why + this.sp.key + (nsw ? '2' : '1')] = (this.D.why[why + this.sp.key + (nsw ? '2' : '1')] || 0) + 1; const f = this.feet[i]; f.sw = true; f.u = 0; f.th0 = f.th; f.s.copy(f.p); f.mv = mv; f.dur = mv ? 0.6 : sp.swingT; nsw++; };
+    if (sched){
+      // 排程：每隻腳在自己的相位點抬起（側序：髖+、肩+、髖−、肩−），但不能同時抬兩隻以上
+      this.rig.legs.forEach((lg, i) => { const f = this.feet[i], cyc = Math.floor(this.cyc - lg.L.off); if (f.cyc === undefined) f.cyc = cyc; if (cyc !== f.cyc && !f.sw && nsw < 1){ f.cyc = cyc; lift(i, true, 's'); } });
+    } else {
+      const thr = sp.stride*0.12; let best = -1, be = 0;
+      this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > thr && e > be){ be = e; best = i; } });
+      if (best >= 0 && (nsw === 0 || (nsw === 1 && be > this.rig.legs[best].L.rch*0.9))) lift(best, false, 'e');
+    }
+    // 安全網：腳離原位太遠（轉彎、急停）就立刻抬起來
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || nsw >= 2) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > lg.L.rch*(nsw ? 1.5 : 1.0)) lift(i, sched, 'x'); });   // 已經有一隻在空中時，要差更多才再抬一隻
+    // 腳掌滾動：站立期後段腳跟抬起（腳掌繞趾尖轉），腳往前擺時很快放平；抬腳時從當下的角度接下去，不會跳
+    const half = Math.max(0.2, sp.stride*sp.duty*0.5);
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i];
+      const thL = lg.L.thMax*0.7;   // 落地時腳尖先著地（腳跟微抬），腳踝比較高，腿才搆得到前面
+      if (f.sw){ f.th = f.th0*(1 - smooth(Math.min(1, f.u*2.2))) + thL*smooth(clamp((f.u - 0.5)/0.5, 0, 1)); return; }
+      this.neutral(lg, tA); const e = (f.p.x - tA.x)*dx + (f.p.z - tA.z)*dz, s = clamp((half - e)/(2*half), 0, 1);
+      f.th += ((thL*(1 - smooth(clamp(s/0.35, 0, 1))) + lg.L.thMax*smooth(clamp((s - 0.25)/0.5, 0, 1)))*(1 - this.lie) - f.th)*Math.min(1, dt*10); });
+    // 身體重心跟著腳步移動：身體往「著地腳圍成的範圍中心」靠過去（抬哪隻腳，身體就往另外幾隻腳那邊靠），站穩
+    const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
+    let cx = 0, cz = 0, ns = 0;
+    // 快要抬的那隻腳也先當成「已經抬起」：身體提早移過去，腳離地時重心就已經在另外三隻腳上方
+    let soon = -1;
+    if (sched){ let bt = 0.16; this.rig.legs.forEach((lg, i) => { const t = Math.floor(this.cyc - lg.L.off) + 1 + lg.L.off - this.cyc; if (!this.feet[i].sw && t < bt){ bt = t; soon = i; } }); }
+    else { let be = sp.stride*0.1; this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > be){ be = e; soon = i; } }); }
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || i === soon) return; const ex = f.p.x - this.x - dx*lg.L.fl, ez = f.p.z - this.z - dz*lg.L.fl; cx += ex*rx + ez*rz; cz += ex*dx + ez*dz; ns++; });   // 用腳踝的位置（趾尖往回扣腳掌長）
+    let tx = 0, tz = 0;
+    if (ns >= 2 && ns < 4){ tx = clamp(cx/ns*sp.swayG, -sp.sway[0], sp.sway[0]); tz = clamp(cz/ns - sp.comZ, -sp.sway[1], sp.sway[1]); }
+    const k = Math.min(1, dt*20); this.swx += (tx - this.swx)*k; this.swz += (tz - this.swz)*k;
+  }
+  snapFeet(){ this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; this.neutral(lg, f.p); f.sw = false; f.u = 0; f.cyc = undefined; }); }
+
+  /* ---------- 骨架 ---------- */
+  pose(time){
+    const sp = this.sp, R = this.rig, b = R.bones, H = this.D.H, moving = this.speed > 0.05;
+    const hB = H(this.x, this.z), lz = sp.J[sp.shoulder][0];
+    const hF = H(this.x + Math.sin(this.yaw)*lz, this.z + Math.cos(this.yaw)*lz);
+    this.pitch = Math.atan2(hF - hB, lz);
+    this.g.position.set(this.x, hB, this.z); this.g.rotation.y = this.yaw;
+    const bob = moving ? 0.035*Math.sin(this.phase*Math.PI*4) : 0;
+    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob - this.sag;   // sag：有腳踩的地方比身體預期的低（坡地）、腿搆不到時，身體自己蹲低一點
+    R.root.position.x = this.swx*(1 - this.lie); R.root.position.z = sp.J[sp.hip][0] + this.swz*(1 - this.lie);
+    R.root.rotation.x = -this.pitch;
+    // 尾巴擺動（走路時大一點）
+    const amp = (moving ? 0.09 : 0.04)*(1 - this.lie*0.6);
+    sp.tail.forEach((i, k) => { b[i].rotation.y = amp*Math.sin(time*(moving ? 2.2 : 0.9) - k*0.7 + this.id); b[i].rotation.x = this.lie*0.06; });
+    b[sp.hip+1].rotation.y = -amp*0.3*Math.sin(time*(moving ? 2.2 : 0.9) + this.id);
+    // 脖子與頭
+    const nod = moving ? 0.03*Math.sin(this.phase*Math.PI*4 + 0.6) : 0;
+    let tug = 0; if (this.state === 'browse') tug = 0.12*Math.max(0, Math.sin(time*1.7 + this.id));
+    sp.neck.forEach(([i, w]) => { b[i].rotation.x = this.np*w + nod*w; b[i].rotation.y = this.hy*w*1.2; });
+    R.head.rotation.x = this.np*sp.headW + tug + (this.state === 'rest' && sp.key === 'tri' ? 0.15 : 0);
+    R.head.rotation.y = this.hy*0.25;
+    const eating = this.state === 'graze' || this.state === 'browse';
+    R.jaw.rotation.x = eating ? 0.07 + 0.07*Math.sin(time*8 + this.id) : 0.015;
+    const bl = this.blink < 0 ? 0.08 : (this.state === 'rest' && this.lie > 0.9 ? 0.25 : 1);
+    R.eyes.forEach(e => e.scale.set(1, bl, 1));
+    const br = 1 + (this.state === 'rest' ? 0.035 : 0.02)*Math.sin(time*(this.state === 'rest' ? 1.1 : 1.6) + this.id);
+    R.belly.scale.set(br, br, 1);
+    // 腳：兩節腿的反向運算（IK），膝蓋／手肘朝「極點」方向彎（前腳手肘往後外、後腳膝蓋往前），腳掌貼地並朝向身體前方（前腳略朝外）
+    this.g.updateMatrixWorld(true);
+    tQ2.copy(this.g.quaternion);
+    let sagM = 0, sagS = 1e9;
+    R.legs.forEach((lg, i) => {
+      const L = lg.L, f = this.feet[i], l1 = L.l1, l2 = L.l2;
+      tQ3.setFromAxisAngle(UPV, (L.toe || 0)*Math.sign(L.x)); tQ3.premultiply(tQ2); tQ3.multiply(tQx.setFromAxisAngle(RIGHT, f.th));   // 腳掌方向：身體方向＋前腳朝外＋腳跟抬起 th
+      tV.set(0, -L.fh, L.fl).applyQuaternion(tQ3);                                   // 腳踝到趾尖的向量
+      lg.up.getWorldPosition(tA); lg.par.getWorldQuaternion(tQ); tQi.copy(tQ).invert();
+      tB.copy(f.p).sub(tV).sub(tA).applyQuaternion(tQi);                             // 目標：腳踝 ＝ 趾尖 − 腳掌向量，相對髖／肩接點，在上一節骨頭的座標系
+      const len = tB.length() || 1, d = clamp(len, Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.001), Lt = l1 + l2;
+      lg.lr = len/Lt;
+      if (!f.sw || this.lie < 0.05){ sagM = Math.max(sagM, len - 0.97*Lt); sagS = Math.min(sagS, 0.94*Lt - len); }
+      tU.copy(tB).multiplyScalar(1/len);                                           // 朝目標的單位向量
+      const a = (l1*l1 - l2*l2 + d*d)/(2*d), h = Math.sqrt(Math.max(0, l1*l1 - a*a));
+      tP.set(Math.sign(L.x)*L.pole[0], 0, L.pole[1]); tP.addScaledVector(tU, -tP.dot(tU)); if (tP.lengthSq() < 1e-6) tP.set(0, 0, 1); tP.normalize();
+      tK.copy(tU).multiplyScalar(a).addScaledVector(tP, h);                        // 膝蓋位置
+      lg.up.quaternion.setFromUnitVectors(DOWN, tN.copy(tK).normalize());
+      tT.copy(tU).multiplyScalar(d).sub(tK).normalize().applyQuaternion(tQ4.copy(lg.up.quaternion).invert());
+      lg.lo.quaternion.setFromUnitVectors(DOWN, tT);
+      lg.up.updateMatrixWorld(true); lg.lo.getWorldQuaternion(tQ);
+      lg.ft.quaternion.copy(tQ.invert()).multiply(tQ3);
+    });
+    if (sagM > 0) this.sag = Math.min(0.6, this.sag + sagM*0.8); else if (sagS > 0 && this.sag > 0) this.sag = Math.max(0, this.sag - Math.min(sagS, 0.5)*0.04);   // 下一格用
+  }
+  setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); }
+  dispose(){ this.skel.dispose(); this.mat.dispose(); }
+}
+
+/* ================= 第 3 步：比例、腿、步態（依資料修正原型） =================
+   1. 三角龍整體縮到全長 8.5 公尺（原型 9.65）；腿的上下節長度不縮（走路要有彎度才踩得到步幅），所以另外設定。
+   2. 三角龍前腳：腳掌落在肩膀正下方（x 0.72）、手肘略往外、腳掌朝外；後腳比前腳靠內（x 0.58）→ 後腳印在前腳印內側。
+   3. 腕龍：寬腳距，左右腳距約髖高的 0.57 倍（原型 0.43）。
+   4. 走路速度與步幅用 Froude 數（Alexander 1976）：Fr = v²/(g·h)，相對步幅 步幅/h ≈ 2.3·Fr^0.3（h＝髖高）。
+      三角龍 設計 Fr 0.10：最高速 1.45 m/s、公式步幅 2.35 公尺，取 2.1；腕龍 設計 Fr 0.08：最高速 2.1 m/s、公式步幅 5.2 公尺，取 3.9（腿才踩得到）
+      （實際走起來速度會在 0 到最高速之間起伏，量到的平均 Fr 約 0.05～0.08）
+      （公式誤差大，只當合理區間；取略短的步幅是為了腿不要拉太直、腳才踩得到）。
+   （站立期占一個步幅的 80%，每隻腳在空中 20%、抬腳間隔 25%，所以同一時間最多一隻腳在空中。）
+   5. 腳落地順序：側序步態（左後→左前→右後→右前），依 off 相位排；站著或轉向時才退回「哪隻腳離原位最遠先動」。 */
+function scaleSp(sp, k){
+  const A = a => a.map(v => v * k);
+  sp.J = sp.J.map(A); sp.prof = sp.prof.map(A); sp.skull = sp.skull.map(A); sp.jawPivot = A(sp.jawPivot); sp.jaw = sp.jaw.map(A); sp.eye = A(sp.eye);
+  sp.horns.forEach(h => { h.b = A(h.b); h.len *= k; h.r *= k; });
+  if (sp.frill){ const F = sp.frill; F.c = A(F.c); F.W *= k; F.H *= k; F.th *= k; }
+  sp.legs.forEach(l => { l.x *= k; l.dy *= k; l.dz *= k; l.fh *= k; l.r = A(l.r); });
+  for (const q of ['eyeR', 'bodyR', 'lift', 'lieDrop', 'lieFootZ', 'camY', 'camD', 'rad', 'beakZ', 'bellyDrop']) if (sp[q]) sp[q] *= k;
+  sp.stripe /= k;
+}
+scaleSp(TRI, 0.885);
+(function(){
+  const set = (sp, l, o) => Object.assign(sp.legs[l], o);
+  /* 腿骨照化石長度（specs/20261206小園長_1-A比例表校對.md）：腿不再加長，站姿才不會蹲。
+     關節高度（髖、肩的接點離地）＝上段骨＋下段骨＋腳踝高度；背頂高度靠身體的厚度撐出來。腳掌是會轉的一節（ft 骨頭，fh＝腳踝離地、fl＝腳踝到趾尖往前的水平距離）。 */
+  // ---- 三角龍（遊戲全長 8.5 公尺 ＝ Erickson 1966 骨架 7.92 公尺 × 1.073） ----
+  const tz = 0.86;   // 頭骨：嘴尖到枕髁 1.41 公尺（化石 1.31 × 1.073），原來 1.64
+  TRI.J = [[-3.45,1.28],[-2.75,1.6],[-2.05,1.93],[-1.35,2.22],[-.68,2.4],[0,2.45],[1.25,2.38],[2.5,2.15],[3.05,2.03],[3.52,1.95]];
+  TRI.skull = TRI.skull.map(r => [r[0]*tz, r[1], r[2], r[3]]); TRI.jaw = TRI.jaw.map(r => [r[0]*tz, r[1], r[2], r[3]]); TRI.jawPivot[2] *= tz; TRI.beakZ *= tz; TRI.eye[2] *= tz;
+  TRI.horns.forEach(h => { h.b[2] *= tz; });
+  TRI.frill.H *= 1.3; TRI.frill.W *= 1.1;   // 頸盾加大：嘴尖到頸盾後緣 2.37 公尺（化石 2.21 × 1.073）
+  TRI.lieDrop = 1.28; TRI.lieFootZ = 0.55;
+  // 腳的順序：0 髖 +x、1 髖 −x、2 肩 +x、3 肩 −x
+  [0, 1].forEach(i => set(TRI, i, { x: (i ? -1 : 1) * 0.58, dy: -0.15, dz: -0.04, l1: 1.22, l2: 0.82, fh: 0.42, fl: 0.56, thMax: 0.5, pole: [0.1, 1] }));    // 股骨 1.22、脛骨 0.82、後腳掌 0.70
+  [2, 3].forEach(i => set(TRI, i, { x: (i === 3 ? -1 : 1) * 0.72, dy: -0.5, dz: 0.09, l1: 0.79, l2: 0.69, fh: 0.42, fl: 0.23, thMax: 0.6, pole: [0.4, -1], toe: 0.35 }));   // 肱骨 0.79、尺骨 0.69、前腳掌 0.46
+  // ---- 腕龍（Giraffatitan 柏林骨架，全長 21.5 公尺沿身體曲線量） ----
+  BRA.J = [[-7,2.4],[-5.6,2.95],[-4.2,3.45],[-2.8,3.8],[-1.4,4.05],[0,4.2],[2,4.5],[4,4.8],[5,6.2],[5.9,7.6],[6.7,9],[7.4,10.3],[8,11.3],[8.5,12]];
+  BRA.hip = 5; BRA.shoulder = 7; BRA.prof.splice(0, 1);   // 關節少一個（尾短了 → 少一節尾椎），截面表跟著少第一列
+  BRA.tail = [4, 3, 2, 1, 0]; BRA.neck = [[8,.24],[9,.2],[10,.2],[11,.18],[12,.18]];
+  BRA.legs.forEach(l => { l.at -= 1; });
+  BRA.lieDrop = 1.9; BRA.lieFootZ = 1.0;
+  [0, 1].forEach(i => set(BRA, i, { x: (i ? -1 : 1) * 1.4, dy: -0.7, dz: -0.1, l1: 2.0, l2: 1.2, fh: 0.45, fl: 0.45, thMax: 0.5, pole: [0.05, 1] }));   // 股骨 2.0、脛骨約 1.2
+  [2, 3].forEach(i => set(BRA, i, { x: (i === 3 ? -1 : 1) * 1.35, dy: -0.75, dz: 0.1, l1: 2.1, l2: 1.35, fh: 0.75, fl: 0.3, thMax: 0.4, pole: [0.1, -1], toe: 0.1 }));   // 肱骨 2.1、前臂約 1.3～1.4（待查）
+  [TRI, BRA].forEach(sp => sp.legs.forEach(l => { const J = sp.J[l.at], tl = l.thMax*0.7, v = J[1] + l.dy - (l.fh*Math.cos(tl) + l.fl*Math.sin(tl)), L = l.l1 + l.l2; l.rch = Math.sqrt(Math.max(0, L*L - v*v)); }));   // 腳離原位水平方向最多能伸多遠（以落地時腳尖先著地的姿勢算）
+  [TRI, BRA].forEach(sp => { let m = 0, z = 0; sp.J.forEach((j, i) => { const seg = i ? Math.hypot(j[0] - sp.J[i-1][0], j[1] - sp.J[i-1][1]) : 1, w = sp.prof[i][0]*sp.prof[i][1]*seg; m += w; z += w*(j[0] - sp.J[sp.hip][0]); }); sp.comZ = z/m; });   // 重心的前後位置（相對髖）
+  Object.assign(TRI, { walkV: 1.25, stride: 1.75, duty: 0.78, swingT: 0.5, sway: [0.32, 0.3], swayG: 1.8, fr: 0.08 });
+  Object.assign(BRA, { walkV: 1.15, stride: 2.6, duty: 0.78, swingT: 1.0, sway: [1.3, 0.9], swayG: 1.0, fr: 0.04 });
+})();
+
+/* ================= 比例表（公尺）與模型實際量到的值 =================
+   每列：[代號, 名稱, 目標值, 出處與換算, 標記]。標記 'p'＝待查（沒有原文可對，驗收不算紅字，檢查模式與更新紀錄列出來），'e'＝推算值。
+   目標值是 tools/dinoaudit.mjs 的標準：模型實際長度和目標差超過 5% 就標紅。關節高度（髖、肩的接點離地）與背頂高度是分開的兩列，不要混用。
+   出處由 Chat 於 2026-12-06 校對（specs/20261206小園長_1-A比例表校對.md）；程式這邊沒有逐篇對照原文。
+   倉庫是公開的：只記數字與出處，不放任何骨架圖、照片或掃描檔。 */
+const PROP = {
+  tri: [
+    ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 8.5, '規格 8.5：Erickson 1966 骨架 7.92 × 1.073'],
+    ['skull',  '頭骨：嘴尖到頸盾後緣', 2.37, 'Erickson 1966：2.21 × 1.073'],
+    ['headC',  '頭骨：嘴尖到枕髁',   1.41, 'Erickson 1966：1.31 × 1.073'],
+    ['neck',   '頸（肩關節到頭的關節）', 1.01, 'Erickson 1966：頸椎 0.94 × 1.073'],
+    ['trunk',  '肩關節到髖關節',     2.64, 'Erickson 1966：2.46 × 1.073'],
+    ['tail',   '尾長（髖到尾尖）',    3.6, '推算：尾椎 2.77 加半段薦椎，× 1.073', 'e'],
+    ['backTop','背頂離地（薦椎棘最高處）', 3.13, 'Erickson 1966：2.92 × 1.073（背頂，不是關節）'],
+    ['hipJ',   '髖關節離地',         2.3, '推算：股骨＋脛骨＋腳踝高度，約 2.2～2.3', 'e'],
+    ['shJ',    '肩關節離地',         1.65, '設計值：規格沒給，由前肢骨長推出', 'p'],
+    ['hl1',    '後腳 股骨（大腿）',   1.22, 'Erickson 1966：1.14 × 1.073'],
+    ['hl2',    '後腳 脛骨（小腿）',   0.82, 'Erickson 1966：0.76 × 1.073'],
+    ['hf',     '後腳掌（腳踝到趾尖）', 0.70, 'Erickson 1966：第 III 趾 0.65 × 1.073'],
+    ['fl1',    '前腳 肱骨（上臂）',   0.79, 'Erickson 1966：0.74 × 1.073'],
+    ['fl2',    '前腳 尺骨（前臂）',   0.69, 'Erickson 1966：0.64 × 1.073'],
+    ['ff',     '前腳掌（腳踝到趾尖）', 0.46, 'Erickson 1966：第 III 指 0.43 × 1.073'],
+  ],
+  bra: [
+    ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 21.5, '規格 21～22：Janensch 22.16（修正值）× 0.97'],
+    ['headC',  '頭（頭的關節到嘴尖）', 1.15, '設計值：頭長待查', 'p'],
+    ['neck',   '頸（肩關節到頭的關節）', 8.5, 'Janensch 1950：8.78 × 0.97'],
+    ['trunk',  '肩關節到髖關節',     4.3, '推算：軀幹 3.8 加半段薦椎 0.5', 'e'],
+    ['tail',   '尾長（髖到尾尖）',    7.3, '推算：全長減頸、軀幹、薦椎、頭，頭長待查', 'e'],
+    ['headH',  '頭高（頭的關節離地）', 12.0, '規格：頭高約 12 公尺'],
+    ['backTop','背頂離地（髖上方）',   5.5, '文獻區間 5～6 的中間值（背頂，不是關節）', 'p'],
+    ['hipJ',   '髖關節離地',         3.5, '推算：股骨＋脛骨＋腳踝高度，約 3.4～3.6', 'e'],
+    ['shJ',    '肩關節離地',         4.15, '推算：約 4.0～4.3', 'e'],
+    ['hl1',    '後腳 股骨（大腿）',   2.0, 'Riggs 1904；Taylor 2009：2.03'],
+    ['hl2',    '後腳 脛骨（小腿）',   1.2, 'Janensch 1961 表 16：腓骨 1.19（HMN SII）'],
+    ['hf',     '後腳掌（腳踝到趾尖）', 0.64, '設計值：化石長度待查', 'p'],
+    ['fl1',    '前腳 肱骨（上臂）',   2.1, 'Riggs 1904：2.04（修復後約 2.16）'],
+    ['fl2',    '前腳 前臂（尺骨、橈骨）', 1.35, '待查 Janensch 1961，先取約 1.3～1.4', 'p'],
+    ['ff',     '前腳掌（腳踝到趾尖）', 0.81, '設計值：化石長度待查（腕龍類前腳掌骨較長）', 'p'],
+  ],
+};
+const polyLen = (J, a, b) => { let t = 0; const lo = Math.min(a, b), hi = Math.max(a, b); for (let i = lo; i < hi; i++) t += Math.hypot(J[i+1][0] - J[i][0], J[i+1][1] - J[i][1]); return t; };
+function modelProps(sp){
+  const J = sp.J, n = J.length, hb = n - 1;
+  let sk1 = -1e9; sp.skull.forEach(r => { sk1 = Math.max(sk1, r[0]); });
+  const headC = sk1;   // 頭的關節（枕髁）到嘴尖
+  const [h0] = sp.legs.filter(l => l.at === sp.hip), [f0] = sp.legs.filter(l => l.at === sp.shoulder);
+  let skull = 0; if (sp.frill){ const F = sp.frill, vz = F.v[2]/Math.hypot(...F.v); skull = headC - (F.c[2] + vz*F.H); }
+  const pr = sp.prof[sp.hip];
+  return { len: polyLen(J, 0, hb) + headC, skull, headC, neck: polyLen(J, sp.shoulder, hb), trunk: (J[sp.shoulder][0] + f0.dz) - (J[sp.hip][0] + h0.dz), tail: polyLen(J, 0, sp.hip),
+    backTop: J[sp.hip][1] + pr[2] + pr[1], hipJ: J[sp.hip][1] + h0.dy, shJ: J[sp.shoulder][1] + f0.dy, headH: J[hb][1],
+    hl1: h0.l1, hl2: h0.l2, hf: Math.hypot(h0.fh, h0.fl), fl1: f0.l1, fl2: f0.l2, ff: Math.hypot(f0.fh, f0.fl) };
+}
+/* ================= 整體 ================= */
+function build(W, PL, opt){
+  const group = new THREE.Group(); group.userData.cat = 'dino';
+  let eco = !!(opt && opt.eco); const touch = !!(opt && opt.touch);
+  const site = pickSite(W), H = (x, z) => W.hAt(x, z);
+  const D = { group, site, H, dinos: [], obs: [], browse: [], cam: new V3(), ready: false, stats: { frames: 0, shadow: 0 }, blocked: null };
+  D.blocked = (x, z, r) => D.obs.some(o => Math.hypot(o.x - x, o.z - z) < r + o.r);
+  // 先把入口區和林緣一帶的大樹位置查出來（接在植物補塊後面，每格畫面花一點點）
+  const cs = PK.budget.plants.chunk, HALF = W.HALF, jobs = [], seen = new Set();
+  const want = (cx, cz, rad) => { for (let j = Math.floor((cz - rad + HALF) / cs); j <= Math.floor((cz + rad + HALF) / cs); j++) for (let i = Math.floor((cx - rad + HALF) / cs); i <= Math.floor((cx + rad + HALF) / cs); i++){ const k = j * 1000 + i; if (!seen.has(k)){ seen.add(k); jobs.push([i, j]); } } };
+  want(site.area.x, site.area.z, 70); want(site.edge.x, site.edge.z, 75);
+  const trees = []; let gen = null, nJobs = jobs.length;
+  function finish(){
+    const A = site.area, E = site.edge;
+    for (const t of trees){
+      const nearA = Math.abs(t.x - A.x) < A.half + 25 && Math.abs(t.z - A.z) < A.half + 25, nearE = Math.hypot(t.x - E.x, t.z - E.z) < 75;
+      if (nearA || nearE) D.obs.push({ x: t.x, z: t.z, r: Math.max(0.35, t.h * 0.05) + 0.4 });
+    }
+    // 腕龍吃的樹：夠高、離林緣活動中心 45 公尺內；站的位置在樹靠平原那一側，不能被別的樹擋住
+    const P = site.plain;
+    for (const t of trees){
+      if (t.h < 8 || Math.hypot(t.x - E.x, t.z - E.z) > 45) continue;
+      const dx = P.x - t.x, dz = P.z - t.z, n = Math.hypot(dx, dz) || 1, sx = t.x + dx / n * BRA.reach, sz = t.z + dz / n * BRA.reach;
+      if (D.blocked(sx, sz, 5) || W.waterAt(sx, sz).t || Math.hypot(sx - E.x, sz - E.z) > 60) continue;
+      D.browse.push({ x: t.x, z: t.z, sx, sz, h: t.h });
+    }
+    const A0 = site.area;
+    const toP = Math.atan2(P.x - E.x, P.z - E.z);
+    [[-6, -4, .5, 0xffffff], [3, 5, 2.2, 0xf2ece0], [7, -7, -.8, 0xfaf4e8]].forEach(([dx, dz, yw, tint], k) => D.dinos.push(new Dino(D, TRI, A0.x + dx, A0.z + dz, yw, tint, '三角龍 ' + (k + 1), k)));
+    D.dinos.push(new Dino(D, BRA, E.x + Math.sin(toP) * 12, E.z + Math.cos(toP) * 12, toP, 0xffffff, '腕龍', 3));
+    D.ready = true;
+  }
+  let frame = 0, shN = 0;
+  /* 每格畫面：先把樹查完（budgetMs 毫秒內），再更新恐龍。回傳 true＝畫面裡有近處恐龍在動，影子要重畫 */
+  function update(camera, dt, time, budgetMs){
+    D.cam.copy(camera.position);
+    if (!D.ready){
+      const end = performance.now() + (budgetMs || 2);
+      while (performance.now() < end){
+        if (!gen){ if (!jobs.length){ finish(); break; } const [i, j] = jobs.shift(); gen = PL.treeChunk(i, j); }
+        const r = gen.next(); if (r.done){ for (const t of r.value) trees.push(t); gen = null; }
+      }
+      D.stats.loaded = nJobs - jobs.length - (gen ? 1 : 0);
+      return false;
+    }
+    frame++; if (D.checkTick) D.checkTick(camera);
+    const LD = DB.lod[eco ? 'eco' : 'hi'], FAR = DB.far[eco ? 'eco' : 'hi'];
+    camera.updateMatrixWorld();
+    _pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _fr.setFromProjectionMatrix(_pv);
+    const ds = D.dinos;
+    for (const d of ds){ d.sphere.center.set(d.x, H(d.x, d.z) + d.sp.camY, d.z); d.dist = camera.position.distanceTo(d.sphere.center); }
+    // 細節級別：依距離，「近」最多 DB.nearMax 隻
+    let nearN = 0;
+    for (const d of ds.slice().sort((a, b) => a.dist - b.dist)){
+      let l = d.dist < LD.near ? 0 : d.dist < LD.mid ? 1 : 2; if (l === 0 && ++nearN > DB.nearMax) l = 1;
+      if (l !== d.lod) d.setLod(l);
+    }
+    let shadow = false;
+    for (const d of ds){
+      if (d.dist > FAR){   // 太遠看不到：行為每 4 格才算一次、不跑腳和骨架
+        d.hidden = true; d.g.visible = false; d.acc += dt; if ((frame + d.id) % 4 === 0){ d.behave(d.acc, time); d.acc = 0; } continue;
+      }
+      if (d.hidden){ d.hidden = false; d.snapFeet(); }
+      d.behave(dt + d.acc, time); d.acc = 0; d.stepFeet(dt);
+      const vis = _fr.intersectsSphere(d.sphere);
+      d.g.visible = vis;
+      if (!vis) continue;
+      if (d.lod === 2 && (frame + d.id) % 3 !== 0) continue;   // 遠處每 3 格才更新骨架
+      d.pose(time);
+      if (d.lod === 0) shadow = true;
+    }
+    if (shadow && (++shN % (touch ? DB.shadowEvery : 1)) === 0){ D.stats.shadow++; return true; }
+    return false;
+  }
+  const _pv = new THREE.Matrix4(), _fr = new THREE.Frustum();
+  /* ---------- 檢查模式（網址加 ?dino=check 才開）：比例表、足跡、重心與著地腳範圍、一公尺格線 ---------- */
+  if (/[?&]dino=check/.test(location.search)){
+    const ck = new THREE.Group(); ck.userData.cat = 'fx'; group.add(ck);
+    const mk = (o, c) => { o.material.depthTest = false; o.renderOrder = 9; ck.add(o); return o; };
+    const NF = 600, fp = new Float32Array(NF*3).fill(-1e5); let fn = 0;
+    const fpG = new THREE.BufferGeometry(); fpG.setAttribute('position', new THREE.BufferAttribute(fp, 3)); fpG.boundingSphere = new THREE.Sphere(new V3(), 1e6);
+    mk(new THREE.Points(fpG, new THREE.PointsMaterial({ color: 0xffe14d, size: 14, sizeAttenuation: false })));
+    D.onStep = (d, i, p) => { fp[fn*3] = p.x; fp[fn*3+1] = p.y + 0.05; fp[fn*3+2] = p.z; fn = (fn + 1) % NF; fpG.attributes.position.needsUpdate = true; };
+    const comM = mk(new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3b30 })));
+    const polyG = new THREE.BufferGeometry(); polyG.setAttribute('position', new THREE.BufferAttribute(new Float32Array(5*3), 3)); polyG.boundingSphere = new THREE.Sphere(new V3(), 1e6);
+    const poly = mk(new THREE.Line(polyG, new THREE.LineBasicMaterial({ color: 0x4dd2ff })));
+    const gp = []; for (let k = -12; k <= 12; k++){ gp.push(k, 0, -12, k, 0, 12, -12, 0, k, 12, 0, k); }
+    const grid = mk(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })));
+    const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:6px;bottom:70px;z-index:50;max-width:92vw;max-height:55vh;overflow:auto;background:rgba(20,36,33,.82);color:#E3E1D4;font:11px/1.35 monospace;padding:6px 8px;border-radius:8px;pointer-events:none';
+    const rows = sp => { const m = modelProps(sp); return `<b>${sp.name}</b><br>` + PROP[sp.key].map(([k, nm, w, , fl]) => { const d = (m[k] - w)/w*100, c = Math.abs(d) <= 5 ? '#8fd19e' : fl === 'p' ? '#e6c36a' : '#ff8a73'; return `${nm}${fl === 'p' ? '（待查）' : fl === 'e' ? '（推算）' : ''} ${w} → ${m[k].toFixed(2)} <span style="color:${c}">${d.toFixed(1)}%</span>`; }).join('<br>'); };
+    el.innerHTML = '檢查模式：黃點＝足跡，紅球＝重心，藍線＝著地腳範圍，格線＝1 公尺<br>' + rows(TRI) + '<br>' + rows(BRA); document.body.appendChild(el);
+    D.checkTick = camera => {
+      let b = null; for (const d of D.dinos) if (!b || d.dist < b.dist) b = d; if (!b) return;
+      const sp = b.sp; let mx = 0, mz = 0, mm = 0;
+      for (let i = 0; i < sp.J.length; i++){ const seg = i ? Math.hypot(sp.J[i][0] - sp.J[i-1][0], sp.J[i][1] - sp.J[i-1][1]) : 1, w = sp.prof[i][0]*sp.prof[i][1]*seg; b.rig.bones[i].getWorldPosition(tA); mx += tA.x*w; mz += tA.z*w; mm += w; }
+      comM.position.set(mx/mm, H(mx/mm, mz/mm) + 0.4, mz/mm);
+      const st = b.feet.filter(f => !f.sw), pa = polyG.attributes.position.array; let k = 0;
+      [0, 1, 3, 2, 0].forEach(i => { const f = b.feet[i]; pa[k++] = f.p.x; pa[k++] = f.p.y + 0.1; pa[k++] = f.p.z; }); polyG.attributes.position.needsUpdate = true;
+      grid.position.set(b.x, H(b.x, b.z) + 0.05, b.z); grid.rotation.y = b.yaw;
+    };
+  }
+  // 測試用：鏡頭要看哪裡（0＝三角龍、1＝腕龍）
+  const focus = k => k ? { x: site.edge.x, z: site.edge.z, dist: 70 } : { x: site.area.x, z: site.area.z, dist: 55 };
+  function dispose(){ D.dinos.forEach(d => d.dispose()); }
+  Object.assign(D, { update, setEco: v => { eco = !!v; }, dispose, focus, TRIS, geoms: () => { geoms(TRI); geoms(BRA); return TRIS; }, get tris(){ return TRIS; } });
+  return D;
+}
+PK.dinos = { build, Dino, TRI, BRA, LABEL, PROP, modelProps, geoms };
+})();
+</script>

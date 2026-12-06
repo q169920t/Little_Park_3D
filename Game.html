@@ -98,6 +98,7 @@ function applyGfx(){
   }
   if (W) W.setEco(!hi);
   if (PL) PL.setEco(!hi);
+  if (DN) DN.setEco(!hi);
   resize(); shDirty = true;
 }
 function resize(){
@@ -109,14 +110,16 @@ window.addEventListener('resize', resize);
 
 /* ================= 小島：地形與水（Island.html）、植被（Plants.html） =================
    島完全由 seed 決定；同一個 seed 已經蓋好就不重蓋。 */
-let W = null, PL = null;
+let W = null, PL = null, DN = null;
 function buildIsland(seed){
   if (W && W.seed === seed) return;
+  if (DN){ scene.remove(DN.group); DN.dispose(); DN = null; }
   if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
   W = PK.island.build(seed); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
   PL = PK.plants.build(W, { eco: SET.gfx === 'eco' }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
+  DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
   cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
   updateCamera(); W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
@@ -352,7 +355,7 @@ function menuHtml(){
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
-    (PK.isDev ? mi('perf', '📊', '面數報告（測試）') : '') +
+    (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('dino', '🦕', '看恐龍（測試）', `<span style="opacity:.7;font-size:12px">${dinoSeeN ? '三角龍' : '腕龍'}</span>`) : '') +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
     '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
 }
@@ -368,6 +371,7 @@ function openMenu(){
   mainMenu.hidden = false; mainMenu.innerHTML = menuHtml();
   if (SV.p && Date.now() - SV.bkAt > 60000) bkFetch(SV.p);   // 超過 60 秒沒抓：背景重抓「被換掉的進度」
 }
+let dinoSeeN = 1;   // 測試用「看恐龍」：下一次點要看哪一邊
 function closeMenu(){ mainMenu.hidden = true; }
 $id('menuBtn').addEventListener('click', e => { e.stopPropagation(); if (mainMenu.hidden) openMenu(); else closeMenu(); });
 document.addEventListener('pointerdown', e => { if (!mainMenu.hidden && !mainMenu.contains(e.target) && e.target !== $id('menuBtn')) closeMenu(); }, true);
@@ -379,6 +383,7 @@ mainMenu.addEventListener('click', e => {
   closeMenu();
   if (k === 'time') openTimeBar();
   else if (k === 'perf') perfCard();
+  else if (k === 'dino'){ dinoSeeN = 1 - dinoSeeN; if (DN){ const f = DN.focus(dinoSeeN); cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to: { tx: f.x, tz: f.z, dist: f.dist, yaw: cam.yaw, pitch: 0.35 }, t: 0, dur: 1.6 }; } }
   else if (k === 'bk') backupCard();
   else if (k === 'name') renameCard();
   else if (k === 'out') logoutCard();
@@ -1182,6 +1187,7 @@ function frame(now){
     if (W.setShadow(cam.dist < PK.budget.terrain.shadowDist)) shDirty = true;
     const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
     if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
+    if (DN && DN.update(camera, dt, clockT, 1.5)) shDirty = true;
   }
   shadowTick();
   renderer.render(scene, camera);
@@ -1205,7 +1211,7 @@ S = newPark(); S.seed = 20261107; S.time = 600;
 { const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>
