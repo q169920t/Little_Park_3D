@@ -1,6 +1,6 @@
 // 小園長：自動量測面數與繪製次數（不上傳 Apps Script；用 .mjs 是因為 .claspignore 只擋掉 .mjs 以外的 .js 會被傳）
-// 用法：node tools/measure.mjs [--dir 專案資料夾] [--json 輸出檔] [--shots 截圖資料夾]
-//   用 iPhone 11 大小的畫面（414×896、2 倍），高畫質與省電各量 5 個角度，以「鏡頭移動中（影子重畫）」為準。
+// 用法：node tools/measure.mjs [--dir 專案資料夾] [--json 輸出檔] [--shots 截圖資料夾] [--dino（另外跑恐龍四類數字檢查，見 tools/dinoaudit.mjs）]
+//   用 iPhone 11 大小的畫面（414×896、2 倍），高畫質與省電各量 7 個角度（5 個原有＋恐龍區近看、腕龍低角度），以「鏡頭移動中（影子重畫）」為準。
 //   另外量：開啟到看見島的時間、粗略全島圖計算時間、JS 記憶體、沿固定路線飛越全島時每格畫面花在「補地形塊」的最長時間。
 //   這裡沒有真的手機顯示卡：三角形和繪製次數是準的，fps 和溫度要用真手機。
 import { createRequire } from 'module';
@@ -8,6 +8,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { runAudit, fmtAudit } from './dinoaudit.mjs';
 const require = createRequire('/opt/node-tools/node_modules/');
 const { chromium } = require('playwright');
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -39,7 +40,9 @@ const VIEWS = [
   ['高空俯瞰', c => ({ dist: 600, pitch: 0.9, ...c.forest })],
   ['中距離', c => ({ dist: 120, pitch: 0.6, ...c.forest })],
   ['拉近森林', c => ({ dist: 32, pitch: 0.62, ...c.forest })],
-  ['低角度近看', c => ({ dist: 14, pitch: 0.24, ...c.forest })]
+  ['低角度近看', c => ({ dist: 14, pitch: 0.24, ...c.forest })],
+  ['恐龍區近看', c => ({ dist: 45, pitch: 0.3, ...c.dino })],   // 三角龍活動範圍中央，4 隻恐龍大多在近級
+  ['腕龍低角度', c => ({ dist: 60, pitch: 0.2, ...c.bra })]    // 林緣外側，低角度看腕龍和後面的森林（最壞情況）
 ];
 const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
 const out = {};
@@ -62,13 +65,14 @@ for (const gfx of ['hi', 'eco']){
       let sc = 0; for (let dx = -40; dx <= 40; dx += 20) for (let dz = -40; dz <= 40; dz += 20) sc += W.forest(x + dx, z + dz);
       if (sc > bs){ bs = sc; best = { x, z }; } }
     return best; });
-  const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && i > 3) break; } return P.W.pending(); });
+  const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && !(P.DN && !P.DN.ready) && i > 3) break; } return P.W.pending(); });
   for (const [name, f] of VIEWS){
     await pg.evaluate(([f, forest]) => {
       const P = window.__park, cam = P.cam;
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, 414 / 896);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
-      const to = new Function('c', 'return (' + f + ')(c)')({ over, forest: { tx: forest.x, tz: forest.z } });
+      const fd = P.DN.focus(0), fb = P.DN.focus(1);
+      const to = new Function('c', 'return (' + f + ')(c)')({ over, forest: { tx: forest.x, tz: forest.z }, dino: { tx: fd.x, tz: fd.z }, bra: { tx: fb.x, tz: fb.z } });
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));
     }, [VIEWS.find(v => v[0] === name)[1].toString(), forest]);
     const left = await settle();
@@ -87,6 +91,7 @@ for (const gfx of ['hi', 'eco']){
       await pg.screenshot({ path: path.join(arg('--shots'), `${gfx}-地形-${n}.png`) });
     }
   }
+  if (gfx === 'hi' && process.argv.includes('--dino')){ out.dino = await runAudit(pg, +arg('--sec', 480)); console.log(fmtAudit(out.dino)); }
   // 沿固定路線飛越全島：每格畫面花在補地形塊的最長時間（毫秒）、JS 記憶體
   const fly = await pg.evaluate(async () => {
     const P = window.__park, W = P.W, f = W.feat, cam = P.cam;
@@ -119,8 +124,8 @@ await browser.close(); server.close();
 // 表格
 const VN = VIEWS.map(v => v[0]);
 const row = (g, v) => { const r = out[g].views[v], c = r.cats; const e = k => c[k] ? `${c[k].calls}+${c[k].sCalls}` : '0';
-  return `| ${g === 'hi' ? '高' : '省電'} | ${v} | ${Math.round(r.total.effTri / 1000) / 10} 萬 | ${r.total.calls} | ${e('terrain')} | ${e('plants')} |`; };
-const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製次數（含影子） | 地形＋水＋天空（畫面+影子） | 植物（畫面+影子） |', '|---|---|---|---|---|---|'];
+  return `| ${g === 'hi' ? '高' : '省電'} | ${v} | ${Math.round(r.total.effTri / 1000) / 10} 萬 | ${r.total.calls} | ${e('terrain')} | ${e('plants')} | ${e('dino')} |`; };
+const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製次數（含影子） | 地形＋水＋天空（畫面+影子） | 植物（畫面+影子） | 恐龍（畫面+影子） |', '|---|---|---|---|---|---|---|'];
 for (const g of ['hi', 'eco']) for (const v of VN) lines.push(row(g, v));
 lines.push('', '| 畫質 | 開啟到看見島（電腦軟體繪圖） | 粗略全島圖計算 | 開機時算的塊數 | 飛越全島每格補塊時間 | JS 記憶體尖峰 | 植物補塊每格（95%／最長） | 飛越時植物還沒種完的格數 |', '|---|---|---|---|---|---|---|---|');
 for (const g of ['hi', 'eco']){ const o = out[g].open, f = out[g].fly; lines.push(`| ${g === 'hi' ? '高' : '省電'} | ${o.readyMs} ms | ${o.buildMs} ms | ${o.tiles} | ${f.p95Ms} ms（95% 的格以內）／最長 ${f.maxSliceMs} ms（最大單步 ${f.maxStepMs} ms、${f.frames} 格、約 ${f.meters} 公尺、留著 ${f.tiles} 塊） | ${f.heapMB} MB | ${f.plantP95} ms／${f.plantMax} ms（留著 ${f.plantChunks} 塊、累計種 ${f.plantTotal} 棵） | ${f.lateFrames}／${f.frames2} |`); }
