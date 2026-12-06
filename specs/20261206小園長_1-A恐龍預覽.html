@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>小園長 1-A 恐龍預覽</title>
+<style>
+/* VOICE: 工作用預覽，安靜、清楚，像遊戲裡的測試面板
+   IDEA: 野外觀察站的監看螢幕：大畫面是島，角落是儀表
+   PICTURE: 全螢幕 3D 場景，三角龍群在草地、腕龍在森林邊
+   COLOUR/TYPE: 叢林綠與科技灰半透明面板、建築白字；系統字體
+   LAYOUT: 左上數字、底部按鈕列，直式手機優先 */
+:root{color-scheme:light dark;--pn:rgba(20,36,33,.78);--ink:#E3E1D4;--dim:#b9c2bd;--ac:#65A9A0;--ok:#8fd19e;--bad:#ff8a73}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9fb8c4;font:14px/1.45 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;color:var(--ink)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+[hidden]{display:none!important}
+#app{position:fixed;inset:0;touch-action:none}
+#app canvas{display:block}
+.pn{position:fixed;background:var(--pn);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#hud{top:calc(env(safe-area-inset-top) + 10px);left:10px;padding:8px 11px;max-width:min(78vw,360px);pointer-events:none}
+#hud .t{font-weight:700;font-size:15px}
+#hud .l{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+#sel{margin-top:4px;font-size:13px;color:var(--ink)}
+#bud{top:calc(env(safe-area-inset-top) + 10px);right:10px;padding:6px 10px;max-width:min(92vw,330px);font-size:13px}
+#bud summary{cursor:pointer;min-height:30px;line-height:30px;font-weight:600}
+#bud table{border-collapse:collapse;margin:4px 0;width:100%;font-variant-numeric:tabular-nums}
+#bud td,#bud th{padding:3px 6px;text-align:right;white-space:nowrap}
+#bud th{color:var(--dim);font-weight:500}
+#bud td:first-child,#bud th:first-child{text-align:left}
+#bud p{margin:6px 0 2px;color:var(--dim);font-size:12.5px;max-width:300px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#bar{left:8px;right:8px;bottom:calc(env(safe-area-inset-bottom) + 8px);padding:7px;display:grid;gap:6px}
+.row{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center}
+.row::-webkit-scrollbar{display:none}
+.row .lb{flex:none;color:var(--dim);font-size:12.5px;padding:0 2px 0 4px}
+button{flex:none;min-height:40px;padding:0 13px;border-radius:9px;border:1px solid rgba(227,225,212,.25);background:rgba(83,107,121,.55);color:var(--ink);font:inherit;font-size:14px}
+button.on{background:#65A9A0;border-color:#65A9A0;color:#10231f;font-weight:700}
+button:focus-visible{outline:2px solid #E3E1D4;outline-offset:2px}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:#183C2D;color:var(--ink);font-size:16px;text-align:center;padding:24px;white-space:pre-wrap}
+</style>
+<div id="app"></div>
+<div id="load">載入 3D 場景中…</div>
+<div id="hud" class="pn">
+  <div class="t">小園長 · 1-A 恐龍預覽</div>
+  <div class="l" id="st1">—</div>
+  <div class="l" id="st2">—</div>
+  <div id="sel">點一下恐龍可以跟隨</div>
+</div>
+<details id="bud" class="pn">
+  <summary>面數預算</summary>
+  <table id="budT"></table>
+  <p>每隻恐龍是一整塊會彎曲的模型，近處畫 2 次（含影子），中、遠處 1 次。樹和地面是示意，不是遊戲裡的正式樹種。三角龍只在看不見的 60×60 公尺範圍內活動，1-B 蓋圍欄時剛好套上。</p>
+</details>
+<div id="bar" class="pn">
+  <div class="row" id="rowF"><span class="lb">看</span></div>
+  <div class="row" id="rowO">
+    <span class="lb">細節</span>
+    <button data-lod="-1" class="on">自動</button><button data-lod="0">近</button><button data-lod="1">中</button><button data-lod="2">遠</button>
+    <span class="lb">畫質</span>
+    <button data-q="hi" class="on">高</button><button data-q="eco">省電</button>
+    <button id="bArea">顯示範圍</button>
+  </div>
+</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.158.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+{
+const $ = id => document.getElementById(id);
+window.addEventListener('error', e => { $('load').hidden = false; $('load').textContent = '發生錯誤：\n' + e.message; });
+const V3 = THREE.Vector3;
+const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rnd = mulberry32(20261206);
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const smooth = t => t*t*(3-2*t);
+const wrapA = a => { while (a > Math.PI) a -= 2*Math.PI; while (a < -Math.PI) a += 2*Math.PI; return a; };
+const col = h => new THREE.Color(h);
+
+/* ================= 畫質設定（距離門檻集中在這裡） ================= */
+const QS = {
+  hi:  { pr: Math.min(devicePixelRatio, 1.4), shadow: 2048, shExt: 45, lodNear: 60, lodMid: 160, grass: 2600 },
+  eco: { pr: 1,                               shadow: 1024, shExt: 32, lodNear: 40, lodMid: 110, grass: 1200 },
+};
+const NEAR_MAX = 8;                 // 同時以「近」級顯示的恐龍上限
+const BUDGET = { tri: [3000, 1200, 300], bra: [4000, 1600, 400] };
+let Q = QS.hi, qKey = 'hi', forceLod = -1;
+
+/* ================= 畫面 ================= */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Q.pr);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+$('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const FOG = col(0xcfdcdc);
+scene.fog = new THREE.Fog(FOG, 90, 330);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.3, 900);
+camera.position.set(-14, 17, -36);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.maxPolarAngle = 1.47; controls.minDistance = 6; controls.maxDistance = 230;
+controls.target.set(12, 3, 2);
+
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(700, 24, 12), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: col(0x5d93c4) }, bot: { value: FOG } },
+  vertexShader: 'varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: 'uniform vec3 top;uniform vec3 bot;varying vec3 vP;void main(){float h=clamp(vP.y*1.8+0.03,0.0,1.0);gl_FragColor=vec4(mix(bot,top,pow(h,0.75)),1.0);}'
+})));
+scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x5a4e34, 1.0));
+const sun = new THREE.DirectionalLight(0xfff0d4, 2.6);
+sun.castShadow = true;
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
+scene.add(sun, sun.target);
+const SUNDIR = new V3(30, 52, 22);
+function setShadow(){
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+  Object.assign(sun.shadow.camera, { left: -Q.shExt, right: Q.shExt, top: Q.shExt, bottom: -Q.shExt, near: 1, far: 200 });
+  sun.shadow.camera.updateProjectionMatrix();
+}
+setShadow();
+
+/* ================= 地面（示意） ================= */
+function H(x, z){
+  let h = 0.6*Math.sin(x*0.035+0.4)*Math.cos(z*0.03+1.1) + 0.35*Math.sin(x*0.09+1.3)*Math.sin(z*0.08+0.4) + 0.12*Math.sin(x*0.23+z*0.19);
+  const f = Math.max(0, (x - 34) / 40); h += f*f*3.0;
+  return h;
+}
+{
+  const S = 260, N = 110;
+  const g = new THREE.PlaneGeometry(S, S, N, N); g.rotateX(-Math.PI/2);
+  const p = g.attributes.position, cs = [];
+  const cG = col(0x6f8a45), cD = col(0x98905a), cF = col(0x416b45), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++){
+    const x = p.getX(i) + 20, z = p.getZ(i); p.setX(i, x); p.setY(i, H(x, z));
+    const n = 0.5 + 0.5*Math.sin(x*0.13 + Math.sin(z*0.09)*2)*Math.cos(z*0.11 - x*0.04);
+    c.copy(cG).lerp(cD, n*0.45).lerp(cF, smooth(clamp((x - 42) / 10, 0, 1)));
+    cs.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cs, 3));
+  const geo = g.toNonIndexed(); const cc = geo.attributes.color; const RJ = mulberry32(9);
+  for (let i = 0; i < cc.count; i += 3){ const j = 0.93 + RJ()*0.14; for (let q = 0; q < 3; q++) cc.setXYZ(i+q, cc.getX(i+q)*j, cc.getY(i+q)*j, cc.getZ(i+q)*j); }
+  geo.computeVertexNormals();
+  const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.96 }));
+  ground.receiveShadow = true; scene.add(ground);
+}
+
+/* ================= 樹（示意，2 種網格各一次畫完） ================= */
+const trees = [];
+{
+  const R0 = mulberry32(7);
+  const add = (x, z, th, cr, kind) => trees.push({ x, z, base: H(x, z), th, tr: Math.max(0.25, th*0.045), cr, kind });
+  const near = (x, z, d) => trees.some(t => Math.hypot(t.x - x, t.z - z) < d);
+  for (let z = -48; z <= 48; z += 12) add(52 + R0()*3, z + R0()*4 - 2, 11 + R0()*1.4, 3.4 + R0()*0.6, 'b');   // 腕龍吃的高樹
+  let guard = 0;
+  while (trees.length < 130 && guard++ < 5000){ const x = 48 + R0()*85, z = -120 + R0()*240; if (near(x, z, 5.5)) continue; add(x, z, 6 + R0()*6, 2 + R0()*1.6, 'f'); }
+  let c = 0; guard = 0;
+  while (c < 5 && guard++ < 800){ const x = -21 + R0()*42, z = -21 + R0()*42; if (near(x, z, 13)) continue; add(x, z, 5.5 + R0()*3, 2 + R0()*1.2, 'a'); c++; }
+  c = 0; guard = 0;
+  while (c < 50 && guard++ < 4000){
+    const x = -105 + R0()*150, z = -120 + R0()*240;
+    if (x > -40 && x < 47 && z > -40 && z < 40) continue;
+    if (x > 32 && x < 47) continue;
+    if (near(x, z, 6.5)) continue; add(x, z, 6 + R0()*5, 2 + R0()*1.4, 'f'); c++;
+  }
+  // 樹幹
+  const tg = new THREE.CylinderGeometry(0.55, 1, 1, 6, 1, true); tg.translate(0, 0.5, 0);
+  const tm = new THREE.InstancedMesh(tg, new THREE.MeshStandardMaterial({ color: 0x6b5a45, flatShading: true, roughness: 1 }), trees.length);
+  // 樹冠：三顆二十面體合成一塊
+  const parts = [[0,0,0,1],[0.62,-0.22,0.3,0.78],[-0.55,-0.12,-0.38,0.72],[0.1,0.35,-0.5,0.6]];
+  const pos = [], cl = []; const RC = mulberry32(3);
+  for (const [ox, oy, oz, r] of parts){
+    const ico = new THREE.IcosahedronGeometry(r, 0); const a = ico.attributes.position;
+    for (let i = 0; i < a.count; i++){ pos.push(a.getX(i)+ox, a.getY(i)*0.75+oy, a.getZ(i)+oz); }
+    for (let i = 0; i < a.count; i += 3){ const v = 0.85 + RC()*0.3; for (let q = 0; q < 3; q++) cl.push(0.29*v, 0.45*v, 0.27*v); }
+  }
+  const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); cg.setAttribute('color', new THREE.Float32BufferAttribute(cl, 3)); cg.computeVertexNormals();
+  const cm = new THREE.InstancedMesh(cg, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }), trees.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new V3(), cc = new THREE.Color();
+  trees.forEach((t, i) => {
+    q.setFromAxisAngle(new V3(0, 1, 0), RC()*6.28);
+    m.compose(new V3(t.x, t.base - 0.3, t.z), q, s.set(t.tr, t.th + 0.3, t.tr)); tm.setMatrixAt(i, m);
+    m.compose(new V3(t.x, t.base + t.th, t.z), q, s.set(t.cr, t.cr*(t.kind === 'b' ? 0.75 : 0.85), t.cr)); cm.setMatrixAt(i, m);
+    cm.setColorAt(i, cc.setHSL(0.27 + RC()*0.06, 0.35, 0.42 + RC()*0.12));
+  });
+  for (const x of [tm, cm]){ x.castShadow = true; x.receiveShadow = true; scene.add(x); }
+}
+const browseTrees = trees.filter(t => t.kind === 'b');
+
+/* ================= 草叢（不投影） ================= */
+const grass = (() => {
+  const w = 0.07, h = 0.55, P = [];
+  for (let k = 0; k < 3; k++){ const a = k*Math.PI/3, cx = Math.cos(a)*w, cz = Math.sin(a)*w; P.push(-cx, 0, -cz, cx, 0, cz, Math.sin(a)*0.08, h, -Math.cos(a)*0.08); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.computeVertexNormals();
+  const gm = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 1 }), QS.hi.grass);
+  const RG = mulberry32(11), m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
+  for (let i = 0; i < QS.hi.grass; i++){
+    const x = -60 + RG()*100, z = -60 + RG()*120, s = 0.7 + RG()*0.9;
+    q.setFromAxisAngle(new V3(0, 1, 0), RG()*6.28);
+    m.compose(new V3(x, H(x, z) - 0.03, z), q, new V3(s, s*(0.8 + RG()*0.6), s)); gm.setMatrixAt(i, m);
+    gm.setColorAt(i, c.setHSL(0.2 + RG()*0.07, 0.42, 0.33 + RG()*0.12));
+  }
+  scene.add(gm); return gm;
+})();
+
+/* ================= 三角龍活動範圍（看不見，可切換顯示） ================= */
+const AREA = 30;
+const areaLine = (() => {
+  const pts = []; const st = 2;
+  for (let x = -AREA; x < AREA; x += st) pts.push(new V3(x, 0, -AREA));
+  for (let z = -AREA; z < AREA; z += st) pts.push(new V3(AREA, 0, z));
+  for (let x = AREA; x > -AREA; x -= st) pts.push(new V3(x, 0, AREA));
+  for (let z = AREA; z > -AREA; z -= st) pts.push(new V3(-AREA, 0, z));
+  pts.forEach(p => p.y = H(p.x, p.z) + 0.25);
+  const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: 0xE3E1D4, dashSize: 1.2, gapSize: 0.8 }));
+  l.computeLineDistances(); l.visible = false; scene.add(l); return l;
+})();
+
+/* ================= 物種參數檔 =================
+   J：脊椎關節（尾尖→頭），[前後 z, 高度 y]，hip 是骨盆（根骨）
+   prof：每個關節處身體的 [半寬, 半高, 上下位移]
+   legs：腳的接點、長度（大腿、小腿、腳掌高）、粗細、膝蓋方向（1 往前、-1 往後）、步伐相位 */
+const TRI = {
+  key: 'tri', name: '三角龍',
+  J: [[-4.3,1.25],[-3.4,1.6],[-2.5,1.92],[-1.6,2.18],[-0.8,2.33],[0,2.38],[1.15,2.42],[2.25,2.18],[2.95,1.98],[3.45,1.86]],
+  hip: 5, shoulder: 7,
+  prof: [[.1,.12,0],[.26,.3,0],[.42,.46,0],[.6,.62,-.03],[.8,.82,-.08],[1.06,.98,-.16],[1.14,1.08,-.32],[1.0,.98,-.3],[.6,.64,-.1],[.42,.48,-.02]],
+  flat: .82, stripe: 2.3,
+  legs: [
+    { at: 5, x:  .78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: 0 },
+    { at: 5, x: -.78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: .5 },
+    { at: 7, x:  .72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .25 },
+    { at: 7, x: -.72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .75 },
+  ],
+  neck: [[8,.75]], headW: .3, tail: [4,3,2,1], bellyDrop: .2,
+  skull: [[-.35,.4,.42,.06],[.1,.46,.5,.02],[.6,.4,.44,-.08],[1.05,.3,.34,-.22],[1.45,.18,.24,-.36],[1.75,.08,.12,-.46],[1.85,.02,.03,-.5]],
+  beakZ: 1.25,
+  jawPivot: [0,-.28,.2], jaw: [[.15,.32,.15,-.36],[.7,.27,.13,-.48],[1.25,.16,.1,-.58],[1.6,.05,.05,-.62]],
+  horns: [{ b: [.24,.36,.45], d: [.13,.5,1], len: 1.05, r: .1 }, { b: [-.24,.36,.45], d: [-.13,.5,1], len: 1.05, r: .1 }, { b: [0,.02,1.3], d: [0,1,.45], len: .32, r: .09 }],
+  frill: { c: [0,.28,-.2], v: [0,.75,-.66], W: 1.05, H: 1.0, span: 1.85, sc: .08, th: .08 },
+  eye: [.38,.16,.62], eyeR: .075,
+  C: { back: col('#6f6b4e'), side: col('#958a64'), belly: col('#c4b48e'), leg: col('#7d7356'), foot: col('#5a5140'),
+       frill: col('#a88f62'), frillEdge: col('#63513a'), horn: col('#dcd1b2'), hornTip: col('#5e5444'), beak: col('#3b3832'), eye: col('#15110d') },
+  lods: [{ bs: 18, bm: 42, ls: 10, legS: [0,.5,1,1.5,2,2.5,3,3.5,4], h: 0 },
+         { bs: 10, bm: 20, ls: 6,  legS: [0,1,2,3,4], h: 1 },
+         { bs: 6,  bm: 10, ls: 4,  legS: [.6,2,4], h: 2 }],
+  walkV: 1.0, stride: 1.6, swingT: .3, duty: .68, lift: .22, turn: .9, bodyR: 1.6, lieDrop: 1.05, lieFootZ: .7,
+  grazeP: .95, restP: .3, camY: 1.8, camD: 17, rad: 6,
+};
+const BRA = {
+  key: 'bra', name: '腕龍',
+  J: [[-11.5,2.0],[-9.6,2.65],[-7.7,3.3],[-5.8,3.9],[-4.0,4.4],[-2.1,4.75],[0,4.9],[2.0,5.35],[3.9,5.85],[4.9,6.9],[5.8,8.1],[6.6,9.3],[7.3,10.5],[7.9,11.5],[8.35,12.1]],
+  hip: 6, shoulder: 8,
+  prof: [[.14,.15,0],[.32,.34,0],[.52,.55,0],[.75,.78,-.02],[1.0,1.02,-.06],[1.25,1.25,-.12],[1.45,1.45,-.25],[1.58,1.7,-.55],[1.42,1.55,-.45],[.95,1.0,-.15],[.68,.7,-.04],[.55,.56,0],[.46,.46,0],[.4,.38,0],[.33,.32,0]],
+  flat: .85, stripe: 1.1,
+  legs: [
+    { at: 6, x:  1.05, dy: -.6,  dz: -.1, l1: 2.05, l2: 1.9, fh: .35, r: [.8,.86,.62,.54,.64], knee:  1, off: 0 },
+    { at: 6, x: -1.05, dy: -.6,  dz: -.1, l1: 2.05, l2: 1.9, fh: .35, r: [.8,.86,.62,.54,.64], knee:  1, off: .5 },
+    { at: 8, x:  1.0,  dy: -.75, dz: .1,  l1: 2.55, l2: 2.4, fh: .3,  r: [.7,.74,.54,.47,.56], knee: -1, off: .25 },
+    { at: 8, x: -1.0,  dy: -.75, dz: .1,  l1: 2.55, l2: 2.4, fh: .3,  r: [.7,.74,.54,.47,.56], knee: -1, off: .75 },
+  ],
+  neck: [[9,.24],[10,.2],[11,.2],[12,.18],[13,.18]], headW: -.7, tail: [5,4,3,2,1], bellyDrop: .3,
+  skull: [[-.3,.25,.28,0],[.1,.28,.36,.1],[.45,.25,.27,0],[.8,.19,.17,-.1],[1.05,.13,.1,-.13],[1.15,.05,.04,-.14]],
+  beakZ: 0,
+  jawPivot: [0,-.18,.05], jaw: [[.05,.2,.1,-.24],[.6,.16,.08,-.25],[1.05,.1,.05,-.22]],
+  horns: [], frill: null,
+  eye: [.24,.12,.22], eyeR: .06,
+  C: { back: col('#6c705e'), side: col('#99947a'), belly: col('#c2b99c'), leg: col('#837e69'), foot: col('#5a5648'),
+       beak: col('#6d6955'), eye: col('#15110d') },
+  lods: [{ bs: 20, bm: 64, ls: 12, legS: [0,.5,1,1.5,2,2.5,3,3.5,4], h: 0 },
+         { bs: 11, bm: 28, ls: 7,  legS: [0,1,2,3,4], h: 1 },
+         { bs: 6,  bm: 12, ls: 4,  legS: [.6,2,4], h: 2 }],
+  walkV: 0.9, stride: 2.8, swingT: .5, duty: .72, lift: .4, turn: .45, bodyR: 2.4, lieDrop: 2.6, lieFootZ: 1.3,
+  browseP: -.22, restP: .5, camY: 6, camD: 42, rad: 14, reach: 10.6,
+};
+
+/* ================= 網格產生工具 ================= */
+class Builder {
+  constructor(){ this.pos = []; this.col = []; this.si = []; this.sw = []; this.idx = []; }
+  v(p, c, si, sw){ this.pos.push(p.x, p.y, p.z); this.col.push(c.r, c.g, c.b); this.si.push(...si); this.sw.push(...sw); return this.pos.length/3 - 1; }
+  tri(a, b, c){ this.idx.push(a, b, c); }
+  P(i){ return new V3(this.pos[i*3], this.pos[i*3+1], this.pos[i*3+2]); }
+  triOut(a, b, c, dir){ const A = this.P(a); const n = this.P(b).sub(A).cross(this.P(c).sub(A)); if (n.dot(dir) >= 0) this.tri(a, b, c); else this.tri(a, c, b); }
+  geo(seed){
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    g.setIndex(this.idx);
+    const ng = g.toNonIndexed(); const c = ng.attributes.color; const R = mulberry32(seed);
+    for (let i = 0; i < c.count; i += 3){ const j = 0.94 + R()*0.12; for (let q = 0; q < 3; q++) c.setXYZ(i+q, c.getX(i+q)*j, c.getY(i+q)*j, c.getZ(i+q)*j); }
+    ng.computeVertexNormals(); ng.computeBoundingSphere();
+    return ng;
+  }
+}
+function packW(list){
+  const m = new Map(); for (const [b, w] of list) if (w > 1e-4) m.set(b, (m.get(b) || 0) + w);
+  const e = [...m].sort((a, b) => b[1] - a[1]).slice(0, 4); let s = 0; e.forEach(x => s += x[1]);
+  const si = [0,0,0,0], sw = [0,0,0,0]; e.forEach((x, k) => { si[k] = x[0]; sw[k] = x[1]/s; }); return [si, sw];
+}
+// 沿著一條鏈的權重：每段屬於一根骨頭，只在關節附近和隔壁的骨頭混合，彎曲才平順
+function chainW(s, n, own, band, endBone){
+  const i = Math.min(n-2, Math.max(0, Math.floor(s))), f = s - i, o = own(i);
+  if (f < band && i > 0){ const w = 0.5*(1 - f/band); return [[o, 1-w], [own(i-1), w]]; }
+  if (f > 1-band){ const ot = i < n-2 ? own(i+1) : endBone; if (ot != null){ const w = 0.5*(f-(1-band))/band; return [[o, 1-w], [ot, w]]; } }
+  return [[o, 1]];
+}
+function cr(a, b, c, d, t){ const t2 = t*t, t3 = t2*t; return 0.5*((2*b) + (-a+c)*t + (2*a-5*b+4*c-d)*t2 + (-a+3*b-3*c+d)*t3); }
+function sampleArr(arr, s){ const n = arr.length, i = Math.min(n-2, Math.max(0, Math.floor(s))), t = s - i; return cr(arr[Math.max(0, i-1)], arr[i], arr[i+1], arr[Math.min(n-1, i+2)], t); }
+// 放樣：一串截面（中心、半寬、半高）連成管子；方向用平行移動，不會扭轉
+function loft(B, secs, sides, wFn, cFn, capA, capB){
+  const n = secs.length, rings = []; let side = null; const tmpC = new THREE.Color();
+  for (let k = 0; k < n; k++){
+    const t = secs[Math.min(n-1, k+1)].c.clone().sub(secs[Math.max(0, k-1)].c).normalize();
+    if (!side){ const ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0); side = new V3().crossVectors(ref, t).normalize(); }
+    else side.sub(t.clone().multiplyScalar(side.dot(t))).normalize();
+    const up = new V3().crossVectors(t, side).normalize();
+    const S = secs[k], ring = [];
+    for (let j = 0; j < sides; j++){
+      const a = j/sides*Math.PI*2, ca = Math.cos(a), sa = Math.sin(a);
+      const p = S.c.clone().addScaledVector(side, ca*S.rw).addScaledVector(up, sa*S.rh*(sa < 0 ? S.flat : 1));
+      const [si, sw] = wFn(k, ca, sa); cFn(k, ca, sa, p, tmpC);
+      ring.push(B.v(p, tmpC, si, sw));
+    }
+    rings.push({ ring, t });
+  }
+  for (let k = 0; k < n-1; k++){ const r0 = rings[k].ring, r1 = rings[k+1].ring;
+    for (let j = 0; j < sides; j++){ const j1 = (j+1) % sides; B.tri(r0[j], r0[j1], r1[j]); B.tri(r0[j1], r1[j1], r1[j]); } }
+  const cap = (k, dir) => {
+    const [si, sw] = wFn(k, 0, 0); cFn(k, 0, 0, secs[k].c, tmpC);
+    const c = B.v(secs[k].c, tmpC, si, sw), r = rings[k].ring;
+    for (let j = 0; j < sides; j++) B.triOut(c, r[j], r[(j+1) % sides], dir);
+  };
+  if (capA) cap(0, rings[0].t.clone().negate());
+  if (capB) cap(n-1, rings[n-1].t.clone());
+}
+function cone(B, base, dir, len, r, sides, w, c0, c1){
+  const t = dir.clone().normalize(), ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  const sd = new V3().crossVectors(ref, t).normalize(), up = new V3().crossVectors(t, sd);
+  const ring = [];
+  for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; ring.push(B.v(base.clone().addScaledVector(sd, Math.cos(a)*r).addScaledVector(up, Math.sin(a)*r), c0, ...w)); }
+  const tip = B.v(base.clone().addScaledVector(t, len), c1, ...w);
+  for (let j = 0; j < sides; j++) B.tri(ring[j], ring[(j+1) % sides], tip);
+}
+function octa(B, c, r, w, color){
+  const ax = [new V3(r,0,0), new V3(-r,0,0), new V3(0,r,0), new V3(0,-r,0), new V3(0,0,r), new V3(0,0,-r)];
+  const id = ax.map(a => B.v(c.clone().add(a), color, ...w));
+  for (const x of [0,1]) for (const y of [2,3]) for (const z of [4,5]) B.triOut(id[x], id[y], id[z], ax[x].clone().add(ax[y]).add(ax[z]));
+}
+function bodyColor(sp, sa, p, o){
+  const C = sp.C;
+  if (sa < 0) o.copy(C.side).lerp(C.belly, Math.min(1, -sa*1.25)); else o.copy(C.side).lerp(C.back, Math.min(1, sa*1.1));
+  if (sa > 0.15){ const st = Math.sin(p.z*sp.stripe + Math.sin(p.z*0.9 + p.x*2)*1.2); if (st > 0.35) o.multiplyScalar(1 - 0.16*Math.min(1, (sa-0.15)*2)); }
+  o.multiplyScalar(1 + 0.05*Math.sin(p.x*5.1 + p.z*3.7)*Math.sin(p.z*4.3 - p.y*3.1));
+}
+
+/* 骨頭順序（網格和骨架共用）：脊椎 0..n-1、腹部 n、下顎 n+1、眼睛 n+2/n+3、四條腿各 3 根（大腿、小腿、腳掌） */
+function buildGeo(sp, L, seed){
+  const B = new Builder(), n = sp.J.length, hip = sp.hip;
+  const J = sp.J.map(([z, y]) => new V3(0, y, z));
+  const own = i => i >= hip ? i : i+1;
+  const bellyB = n, jawB = n+1, legB = k => n+4+k*3, hb = n-1;
+  // 身體與尾巴、脖子
+  const Jz = J.map(v => v.z), Jy = J.map(v => v.y), P0 = sp.prof.map(p => p[0]), P1 = sp.prof.map(p => p[1]), P2 = sp.prof.map(p => p[2]);
+  const sv = [], secs = [];
+  for (let k = 0; k < L.bm; k++){
+    const s = k/(L.bm-1)*(n-1); sv.push(s);
+    secs.push({ c: new V3(0, sampleArr(Jy, s) + sampleArr(P2, s), sampleArr(Jz, s)), rw: Math.max(.03, sampleArr(P0, s)), rh: Math.max(.03, sampleArr(P1, s)), flat: sp.flat });
+  }
+  loft(B, secs, L.bs, (k, ca, sa) => {
+    const s = sv[k], list = chainW(s, n, own, .35, hb).map(x => x.slice());
+    const bf = (s > hip && s < hip + 2.2) ? Math.sin((s - hip)/2.2*Math.PI) : 0;
+    if (bf > 0 && sa < 0){ const wb = 0.5*bf*(-sa); list.forEach(x => x[1] *= 1 - wb); list.push([bellyB, wb]); }
+    return packW(list);
+  }, (k, ca, sa, p, o) => bodyColor(sp, sa, p, o), true, true);
+  // 腿
+  sp.legs.forEach((lg, li) => {
+    const at = J[lg.at], sock = new V3(lg.x, at.y + lg.dy, at.z + lg.dz);
+    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, .08))];
+    const bones = [lg.at, legB(li), legB(li)+1, legB(li)+2];
+    const ss = L.legS;
+    const sec = ss.map(s => { const i = Math.min(3, Math.floor(s)), t = s - i, j = Math.min(4, i+1);
+      const r = lg.r[i] + (lg.r[j] - lg.r[i])*t; return { c: pts[i].clone().lerp(pts[j], t), rw: r*.92, rh: r, flat: 1 }; });
+    loft(B, sec, L.ls, k => packW(chainW(ss[k], 5, i => bones[i], .22, bones[3])), (k, ca, sa, p, o) => {
+      const s = ss[k]; o.copy(sp.C.side).lerp(sp.C.leg, Math.min(1, s/2)); if (s > 3) o.lerp(sp.C.foot, Math.min(1, (s-3)*1.5));
+      o.multiplyScalar(1 + 0.04*Math.sin(p.y*6 + ca*2));
+    }, false, true);
+  });
+  // 頭
+  const Hd = J[hb], hw = packW([[hb, 1]]);
+  const skI = sp.skull.map((_, i) => i).filter((i, _, a) => L.h === 0 || (L.h === 1 ? (i % 2 === 0 || i === a.length-1) : (i === 0 || i === a.length-1 || i === (a.length >> 1))));
+  loft(B, skI.map(i => { const r = sp.skull[i]; return { c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: .9 }; }), [12,8,5][L.h], () => hw,
+    (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.back, Math.max(0, sa)*0.7); const z = p.z - Hd.z; if (sp.beakZ && z > sp.beakZ) o.lerp(sp.C.beak, Math.min(1, (z - sp.beakZ)*2.5)); }, true, true);
+  if (L.h < 2){
+    const jw = packW([[jawB, 1]]);
+    loft(B, sp.jaw.map(r => ({ c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: 1 })), [8,5][L.h], () => jw,
+      (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.belly, Math.max(0, -sa)*0.6); if (sp.beakZ && k >= 2) o.lerp(sp.C.beak, .7); }, false, true);
+  }
+  for (const h of sp.horns) cone(B, Hd.clone().add(new V3(...h.b)), new V3(...h.d), h.len, h.r, [8,5,3][L.h], hw, sp.C.horn, sp.C.hornTip);
+  if (sp.frill){
+    const F = sp.frill, K = [28,14,8][L.h];
+    const c = Hd.clone().add(new V3(...F.c)), U = new V3(1, 0, 0), Vv = new V3(...F.v).normalize(), N = new V3().crossVectors(U, Vv).normalize(), half = F.th/2;
+    const pts = [];
+    for (let j = 0; j <= K; j++){ const ph = -F.span + 2*F.span*j/K, k = 1 + ((L.h < 2 && j % 2) ? F.sc : 0);
+      pts.push(c.clone().addScaledVector(U, Math.sin(ph)*F.W*k).addScaledVector(Vv, Math.cos(ph)*F.H*k)); }
+    const cf = B.v(c.clone().addScaledVector(N, half), sp.C.frill, ...hw), cb = B.v(c.clone().addScaledVector(N, -half), sp.C.frill, ...hw);
+    const fr = pts.map(p => B.v(p.clone().addScaledVector(N, half), sp.C.frillEdge, ...hw));
+    const bk = pts.map(p => B.v(p.clone().addScaledVector(N, -half), sp.C.frillEdge, ...hw));
+    for (let j = 0; j < K; j++){
+      B.triOut(cf, fr[j], fr[j+1], N); B.triOut(cb, bk[j], bk[j+1], N.clone().negate());
+      const m = pts[j].clone().add(pts[j+1]).multiplyScalar(.5).sub(c);
+      B.triOut(fr[j], bk[j], bk[j+1], m); B.triOut(fr[j], bk[j+1], fr[j+1], m);
+    }
+  }
+  if (L.h < 2) [-1, 1].forEach((sg, e) => octa(B, Hd.clone().add(new V3(sg*sp.eye[0], sp.eye[1], sp.eye[2])), sp.eyeR, packW([[n+2+e, 1]]), sp.C.eye));
+  return B.geo(seed);
+}
+
+function buildRig(sp){
+  const n = sp.J.length, J = sp.J.map(([z, y]) => new V3(0, y, z)), bones = [];
+  for (let i = 0; i < n; i++) bones.push(new THREE.Bone());
+  for (let i = 0; i < n; i++){
+    const par = i > sp.hip ? i-1 : (i < sp.hip ? i+1 : -1);
+    if (par < 0) bones[i].position.copy(J[i]); else { bones[i].position.subVectors(J[i], J[par]); bones[par].add(bones[i]); }
+  }
+  const belly = new THREE.Bone(); belly.position.set(0, -sp.bellyDrop, 0); bones[sp.hip+1].add(belly); bones.push(belly);
+  const head = bones[n-1];
+  const jaw = new THREE.Bone(); jaw.position.set(...sp.jawPivot); head.add(jaw); bones.push(jaw);
+  const eyes = [-1, 1].map(sg => { const b = new THREE.Bone(); b.position.set(sg*sp.eye[0], sp.eye[1], sp.eye[2]); head.add(b); bones.push(b); return b; });
+  const legs = sp.legs.map(L => {
+    const par = bones[L.at], up = new THREE.Bone(), lo = new THREE.Bone(), ft = new THREE.Bone();
+    up.position.set(L.x, L.dy, L.dz); par.add(up); lo.position.set(0, -L.l1, 0); up.add(lo); ft.position.set(0, -L.l2, 0); lo.add(ft);
+    bones.push(up, lo, ft);
+    return { L, par, up, lo, ft, sx: L.x, sz: J[L.at].z + L.dz };
+  });
+  return { bones, root: bones[sp.hip], head, belly, jaw, eyes, legs };
+}
+
+/* ================= 恐龍 ================= */
+const GEOS = {}, TRIS = {};
+for (const sp of [TRI, BRA]){ GEOS[sp.key] = sp.lods.map((L, i) => buildGeo(sp, L, 100 + i)); TRIS[sp.key] = GEOS[sp.key].map(g => g.attributes.position.count/3); }
+const LABEL = { walk: '散步', graze: '吃草', browse: '吃樹葉', idle: '張望', rest: '趴下休息', face: '轉向' };
+const obstacles = trees.map(t => ({ x: t.x, z: t.z, r: t.tr + 0.4 }));
+const dinos = [];
+const tA = new V3(), tB = new V3(), tQ = new THREE.Quaternion(), tQ2 = new THREE.Quaternion(), FWD = new V3(0, 0, 1);
+
+class Dino {
+  constructor(sp, x, z, yaw, tint, name, id){
+    Object.assign(this, { sp, x, z, yaw, name, id, speed: 0, state: 'idle', t: 1 + id, phase: id*0.37 % 1, lie: 0, np: 0, hy: 0, hyT: 0, pitch: 0,
+      tx: x, tz: z, goal: null, tree: null, blink: 2 + id, lookT: 0, lod: 0, frame: 0, R: mulberry32(50 + id) });
+    this.g = new THREE.Group(); scene.add(this.g);
+    this.rig = buildRig(sp); this.g.add(this.rig.root);
+    this.g.updateMatrixWorld(true);
+    this.skel = new THREE.Skeleton(this.rig.bones);
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, color: tint });
+    this.meshes = GEOS[sp.key].map((geo, i) => { const m = new THREE.SkinnedMesh(geo, mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; this.g.add(m); m.bind(this.skel); return m; });
+    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), sw: false, u: 0 }));
+    this.rig.legs.forEach(lg => lg.up.rotation.order = 'ZYX');
+    this.sphere = new THREE.Sphere(new V3(), sp.rad + 2);
+  }
+  neutral(lg, out){
+    const lz = lg.sz + this.lie*this.sp.lieFootZ*(lg.L.knee > 0 ? -1 : 1), lx = lg.sx*(1 + this.lie*0.35), c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    out.set(this.x + c*lx + s*lz, 0, this.z - s*lx + c*lz); out.y = H(out.x, out.z); return out;
+  }
+  rand(a, b){ return a + this.R()*(b - a); }
+  setState(st, t){ this.state = st; this.t = t; }
+
+  /* ---------- 行為 ---------- */
+  think(){
+    const sp = this.sp, r = this.R();
+    if (this.state === 'rest'){ this.setState('idle', this.rand(3, 5)); return; }
+    if (sp.key === 'tri'){
+      const herd = dinos.filter(d => d.sp.key === 'tri'), hx = herd.reduce((a, d) => a + d.x, 0)/herd.length, hz = herd.reduce((a, d) => a + d.z, 0)/herd.length;
+      if (Math.hypot(this.x - hx, this.z - hz) > 14) return this.walkTo(hx + this.rand(-5, 5), hz + this.rand(-5, 5));
+      if (r < .42) return this.setState('graze', this.rand(8, 16));
+      if (r < .76){ let x, z, k = 0; do { x = clamp(hx + this.rand(-13, 13), -AREA+5, AREA-5); z = clamp(hz + this.rand(-13, 13), -AREA+5, AREA-5); } while (k++ < 20 && obstacles.some(o => Math.hypot(o.x - x, o.z - z) < 5)); return this.walkTo(x, z); }
+      if (r < .94) return this.setState('idle', this.rand(3, 7));
+      return this.setState('rest', this.rand(18, 30));
+    } else {
+      if (r < .6){ const opts = browseTrees.filter(t => t !== this.tree); const t = opts[Math.floor(this.R()*opts.length)];
+        this.tree = t; this.goal = 'browse'; return this.walkTo(t.x - sp.reach, t.z); }
+      if (r < .9) return this.setState('idle', this.rand(4, 8));
+      return this.setState('rest', this.rand(18, 26));
+    }
+  }
+  walkTo(x, z){ this.tx = x; this.tz = z; this.setState('walk', 60); }
+
+  steer(dt, tx, tz, vmax){
+    const sp = this.sp;
+    let dx = tx - this.x, dz = tz - this.z; const dist = Math.hypot(dx, dz) || 1; dx /= dist; dz /= dist;
+    const fx = this.x + Math.sin(this.yaw)*sp.bodyR, fz = this.z + Math.cos(this.yaw)*sp.bodyR;
+    const push = (ox, oz, rr) => { for (const [px, pz] of [[this.x, this.z], [fx, fz]]){ const ex = px - ox, ez = pz - oz, d = Math.hypot(ex, ez) || 1, R = rr + sp.bodyR + 2;
+      if (d < R + 3){ const k = (R + 3 - d)/3*1.5; dx += ex/d*k; dz += ez/d*k; } } };
+    for (const o of obstacles) if (Math.abs(o.x - this.x) < 14 && Math.abs(o.z - this.z) < 14) push(o.x, o.z, o.r);
+    for (const d of dinos) if (d !== this) push(d.x, d.z, d.sp.bodyR*0.6);
+    const want = Math.atan2(dx, dz), dy = wrapA(want - this.yaw);
+    this.yaw = wrapA(this.yaw + clamp(dy, -sp.turn*dt, sp.turn*dt));
+    const vT = vmax*Math.max(0.2, Math.cos(dy))*clamp(dist/2, 0.3, 1);
+    this.speed += (vT - this.speed)*Math.min(1, dt*1.5);
+    return dist;
+  }
+  behave(dt, time){
+    const sp = this.sp;
+    this.t -= dt; if (this.t <= 0) this.think();
+    let v = 0;
+    if (this.state === 'walk'){
+      if (this.lie > 0.05){ this.speed *= 0.9; }
+      else { const d = this.steer(dt, this.tx, this.tz, sp.walkV);
+        if (d < 1.3){ this.speed = 0; if (this.goal === 'browse'){ this.goal = null; this.setState('face', 6); } else this.think(); } }
+      v = this.speed;
+    } else if (this.state === 'face'){
+      const want = Math.atan2(this.tree.x - this.x, this.tree.z - this.z), dy = wrapA(want - this.yaw);
+      this.yaw = wrapA(this.yaw + clamp(dy, -sp.turn*0.6*dt, sp.turn*0.6*dt)); this.speed = 0;
+      if (Math.abs(dy) < 0.05) this.setState('browse', this.rand(10, 18));
+    } else if (this.state === 'graze'){
+      const shuffle = Math.sin(time*0.35 + this.id*2.1) > 0.55;
+      if (shuffle){ const ax = this.x + Math.sin(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4, az = this.z + Math.cos(this.yaw + 0.4*Math.sin(time*0.2 + this.id))*4;
+        this.steer(dt, Math.abs(ax) > AREA-4 ? 0 : ax, Math.abs(az) > AREA-4 ? 0 : az, 0.35); }
+      else this.speed *= Math.max(0, 1 - dt*2);
+      v = this.speed;
+    } else this.speed *= Math.max(0, 1 - dt*3);
+    this.x += Math.sin(this.yaw)*this.speed*dt; this.z += Math.cos(this.yaw)*this.speed*dt;
+    // 不穿過樹幹、不和同伴重疊、三角龍不出範圍
+    for (const o of obstacles){ const ex = this.x - o.x, ez = this.z - o.z, d = Math.hypot(ex, ez), R = o.r + sp.bodyR*0.7; if (d < R && d > 0){ this.x = o.x + ex/d*R; this.z = o.z + ez/d*R; } }
+    for (const d of dinos) if (d !== this){ const ex = this.x - d.x, ez = this.z - d.z, dd = Math.hypot(ex, ez), R = (sp.bodyR + d.sp.bodyR)*0.8; if (dd < R && dd > 0){ this.x += ex/dd*(R - dd)*0.5; this.z += ez/dd*(R - dd)*0.5; } }
+    if (sp.key === 'tri'){ this.x = clamp(this.x, -AREA+2.5, AREA-2.5); this.z = clamp(this.z, -AREA+2.5, AREA-2.5); }
+    // 趴下
+    const lieT = this.state === 'rest' ? 1 : 0; this.lie += clamp(lieT - this.lie, -dt*0.4, dt*0.4);
+    // 脖子與轉頭
+    let npT = 0.05;
+    if (this.state === 'graze') npT = sp.grazeP + 0.06*Math.sin(time*0.7 + this.id);
+    else if (this.state === 'browse') npT = sp.browseP + 0.05*Math.sin(time*0.8 + this.id);
+    else if (this.state === 'rest') npT = sp.restP;
+    else if (this.state === 'idle') npT = -0.05;
+    this.np += (npT - this.np)*Math.min(1, dt*1.4);
+    this.lookT -= dt;
+    if (this.lookT <= 0){
+      this.lookT = this.rand(1.5, 3.5);
+      const cd = Math.hypot(camera.position.x - this.x, camera.position.z - this.z);
+      if (this.state === 'idle' && cd < 50 && this.R() < 0.6) this.hyT = clamp(wrapA(Math.atan2(camera.position.x - this.x, camera.position.z - this.z) - this.yaw), -1, 1);
+      else this.hyT = this.state === 'walk' ? 0 : this.rand(-0.6, 0.6);
+    }
+    this.hy += (this.hyT - this.hy)*Math.min(1, dt*1.8);
+    this.blink -= dt; if (this.blink < -0.13) this.blink = this.rand(2, 6);
+    return v;
+  }
+
+  /* ---------- 腳步：站著的腳釘在地上；離原位太遠的那隻腳才跨步（一次一隻，落後太多才允許兩隻） ---------- */
+  stepFeet(dt){
+    const sp = this.sp, moving = this.speed > 0.05, dx = Math.sin(this.yaw), dz = Math.cos(this.yaw);
+    this.phase = (this.phase + this.speed/sp.stride*dt) % 1;
+    const lead = moving ? sp.stride*0.35*clamp(this.speed/sp.walkV, 0.3, 1) : 0;
+    let nsw = 0;
+    this.rig.legs.forEach((lg, i) => {
+      const f = this.feet[i]; if (!f.sw) return;
+      f.u += dt/sp.swingT; const u = Math.min(1, f.u);
+      this.neutral(lg, tA); tA.x += dx*lead; tA.z += dz*lead;
+      f.p.lerpVectors(f.s, tA, smooth(u)); f.p.y = H(f.p.x, f.p.z) + sp.lift*Math.sin(Math.PI*u)*(1 - this.lie*0.7);
+      if (f.u >= 1){ f.sw = false; f.p.y = H(f.p.x, f.p.z); } else nsw++;
+    });
+    const thr = moving ? sp.stride*0.42 : sp.stride*0.12;
+    let best = -1, be = 0;
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > thr && e > be){ be = e; best = i; } });
+    if (best >= 0 && (nsw === 0 || (nsw === 1 && be > sp.stride*0.8))){ const f = this.feet[best]; f.sw = true; f.u = 0; f.s.copy(f.p); }
+  }
+
+  /* ---------- 骨架 ---------- */
+  pose(time){
+    const sp = this.sp, R = this.rig, b = R.bones, moving = this.speed > 0.05;
+    const hB = H(this.x, this.z), lz = sp.J[sp.shoulder][0];
+    const hF = H(this.x + Math.sin(this.yaw)*lz, this.z + Math.cos(this.yaw)*lz);
+    this.pitch = Math.atan2(hF - hB, lz);
+    this.g.position.set(this.x, hB, this.z); this.g.rotation.y = this.yaw;
+    const bob = moving ? 0.035*Math.sin(this.phase*Math.PI*4) : 0;
+    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob;
+    R.root.rotation.x = -this.pitch;
+    // 尾巴擺動（走路時大一點）
+    const amp = (moving ? 0.09 : 0.04)*(1 - this.lie*0.6);
+    sp.tail.forEach((i, k) => { b[i].rotation.y = amp*Math.sin(time*(moving ? 2.2 : 0.9) - k*0.7 + this.id); b[i].rotation.x = this.lie*0.06; });
+    b[sp.hip+1].rotation.y = -amp*0.3*Math.sin(time*(moving ? 2.2 : 0.9) + this.id);
+    // 脖子與頭
+    const nod = moving ? 0.03*Math.sin(this.phase*Math.PI*4 + 0.6) : 0;
+    let tug = 0; if (this.state === 'browse') tug = 0.12*Math.max(0, Math.sin(time*1.7 + this.id));
+    sp.neck.forEach(([i, w]) => { b[i].rotation.x = this.np*w + nod*w; b[i].rotation.y = this.hy*w*1.2; });
+    R.head.rotation.x = this.np*sp.headW + tug + (this.state === 'rest' && sp.key === 'tri' ? 0.15 : 0);
+    R.head.rotation.y = this.hy*0.25;
+    const eating = this.state === 'graze' || this.state === 'browse';
+    R.jaw.rotation.x = eating ? 0.07 + 0.07*Math.sin(time*8 + this.id) : 0.015;
+    const bl = this.blink < 0 ? 0.08 : (this.state === 'rest' && this.lie > 0.9 ? 0.25 : 1);
+    R.eyes.forEach(e => e.scale.set(1, bl, 1));
+    const br = 1 + (this.state === 'rest' ? 0.035 : 0.02)*Math.sin(time*(this.state === 'rest' ? 1.1 : 1.6) + this.id);
+    R.belly.scale.set(br, br, 1);
+    // 腳：兩節反向運算（IK），腳掌貼地
+    this.g.updateMatrixWorld(true);
+    tQ2.copy(this.g.quaternion).invert();
+    R.legs.forEach((lg, i) => {
+      const L = lg.L, f = this.feet[i];
+      lg.up.getWorldPosition(tA);
+      lg.par.getWorldQuaternion(tQ);
+      tB.copy(f.p); tB.y += L.fh; tB.sub(tA).applyQuaternion(tQ.clone().invert());
+      const roll = clamp(Math.atan2(tB.x, -tB.y), -0.35, 0.35); lg.up.rotation.z = roll;
+      const fz = tB.z, h = Math.hypot(-tB.y, tB.x), l1 = L.l1, l2 = L.l2;
+      const d = clamp(Math.hypot(fz, h), Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.001);
+      const th = Math.atan2(-fz, h);
+      const al = Math.acos(clamp((l1*l1 + d*d - l2*l2)/(2*l1*d), -1, 1));
+      const be = Math.acos(clamp((l1*l1 + l2*l2 - d*d)/(2*l1*l2), -1, 1));
+      if (L.knee > 0){ lg.up.rotation.x = th - al; lg.lo.rotation.x = Math.PI - be; }
+      else { lg.up.rotation.x = th + al; lg.lo.rotation.x = -(Math.PI - be); }
+      const pf = tA.copy(FWD).applyQuaternion(tQ.multiplyQuaternions(tQ2, lg.par.getWorldQuaternion(tQ)));
+      lg.ft.rotation.x = -(lg.up.rotation.x + lg.lo.rotation.x) - Math.atan2(-pf.y, pf.z);
+    });
+  }
+  update(dt, time, frustum){
+    this.behave(dt, time);
+    this.stepFeet(dt);
+    this.sphere.center.set(this.x, H(this.x, this.z) + this.sp.camY, this.z);
+    const vis = frustum.intersectsSphere(this.sphere);
+    this.g.visible = vis;
+    this.dist = camera.position.distanceTo(this.sphere.center);
+    this.frame++;
+    if (!vis) return;
+    if (this.lod === 2 && this.frame % 3 !== this.id % 3) return;   // 遠處每 3 格才更新骨架
+    this.pose(time);
+  }
+  setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); }
+}
+
+dinos.push(new Dino(TRI, -6, -4, 0.5, 0xffffff, '三角龍 1', 0));
+dinos.push(new Dino(TRI, 3, 5, 2.2, 0xf2ece0, '三角龍 2', 1));
+dinos.push(new Dino(TRI, 7, -7, -0.8, 0xfaf4e8, '三角龍 3', 2));
+dinos.push(new Dino(BRA, 41, -4, 0, 0xffffff, '腕龍', 3));
+dinos.forEach(d => { d.setLod(0); d.pose(0); });
+
+/* ================= 介面 ================= */
+let follow = -1;
+const rowF = $('rowF');
+const fb = [['全景', -1], ...dinos.map((d, i) => [d.name, i])].map(([t, i]) => {
+  const b = document.createElement('button'); b.textContent = t; b.onclick = () => setFollow(i); rowF.appendChild(b); return b; });
+fb[0].classList.add('on');
+const prevT = new V3();
+function setFollow(i){
+  follow = i; fb.forEach((b, k) => b.classList.toggle('on', k === i + 1));
+  if (i < 0){ controls.target.set(12, 3, 2); camera.position.set(-14, 17, -36); }
+  else { const d = dinos[i]; const c = d.sphere.center; const dir = camera.position.clone().sub(controls.target).normalize();
+    controls.target.copy(c); camera.position.copy(c).addScaledVector(dir, d.sp.camD); }
+  prevT.copy(controls.target);
+}
+document.querySelectorAll('[data-lod]').forEach(b => b.onclick = () => { forceLod = +b.dataset.lod; document.querySelectorAll('[data-lod]').forEach(x => x.classList.toggle('on', x === b)); });
+document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+  qKey = b.dataset.q; Q = QS[qKey]; document.querySelectorAll('[data-q]').forEach(x => x.classList.toggle('on', x === b));
+  renderer.setPixelRatio(Q.pr); renderer.setSize(innerWidth, innerHeight); setShadow(); grass.count = Q.grass;
+});
+$('bArea').onclick = e => { areaLine.visible = !areaLine.visible; e.currentTarget.classList.toggle('on', areaLine.visible); };
+{
+  const row = (sp, nm) => `<tr><td>${nm}</td>${TRIS[sp.key].map((t, i) => { const ok = t <= BUDGET[sp.key][i]; if (!ok) console.warn(nm, '面數超過預算', t); return `<td class="${ok ? 'ok' : 'bad'}">${t.toLocaleString()}<br><small>/ ${BUDGET[sp.key][i].toLocaleString()}</small></td>`; }).join('')}</tr>`;
+  $('budT').innerHTML = `<tr><th>每隻三角形</th><th>近</th><th>中</th><th>遠</th></tr>${row(TRI, '三角龍')}${row(BRA, '腕龍')}`;
+}
+// 點一下恐龍就跟隨
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || performance.now() - down.t > 400) return;
+  let best = -1, bd = 70;
+  dinos.forEach((d, i) => { if (!d.g.visible) return; const p = d.sphere.center.clone().project(camera); if (p.z > 1) return;
+    const sx = (p.x + 1)/2*innerWidth, sy = (1 - p.y)/2*innerHeight, dd = Math.hypot(sx - e.clientX, sy - e.clientY); if (dd < bd){ bd = dd; best = i; } });
+  if (best >= 0) setFollow(best);
+});
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+/* ================= 主迴圈 ================= */
+const frustum = new THREE.Frustum(), pv = new THREE.Matrix4();
+let last = performance.now(), time = 0, acc = 0, fN = 0, fT = last;
+const MIN_DT = isMobile ? 1/30 - 0.002 : 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  const raw = (now - last)/1000; if (raw < MIN_DT) return; last = now;
+  const dt = Math.min(0.1, raw); time += dt;
+  camera.updateMatrixWorld(); pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); frustum.setFromProjectionMatrix(pv);
+  // 細節級別：依距離，「近」最多 8 隻
+  const order = dinos.slice().sort((a, b) => a.dist - b.dist); let nearN = 0;
+  for (const d of order){ let l = forceLod >= 0 ? forceLod : (d.dist < Q.lodNear ? 0 : d.dist < Q.lodMid ? 1 : 2); if (l === 0 && ++nearN > NEAR_MAX) l = 1; if (l !== d.lod) d.setLod(l); }
+  for (const d of dinos) d.update(dt, time, frustum);
+  if (follow >= 0){ const c = dinos[follow].sphere.center; controls.target.lerp(c, Math.min(1, dt*3)); camera.position.add(tA.copy(controls.target).sub(prevT)); prevT.copy(controls.target); }
+  controls.update();
+  const gy = H(camera.position.x, camera.position.z) + 2; if (camera.position.y < gy) camera.position.y = gy;
+  sun.target.position.copy(controls.target); sun.position.copy(controls.target).add(SUNDIR);
+  renderer.render(scene, camera);
+  fN++;
+  if (now - fT > 600){
+    const inf = renderer.info.render; let dt2 = 0, dc = 0;
+    for (const d of dinos) if (d.g.visible){ const t = TRIS[d.sp.key][d.lod], sh = d.lod === 0 ? 2 : 1; dt2 += t*sh; dc += sh; }
+    $('st1').textContent = `${Math.round(fN*1000/(now - fT))} fps · 全畫面 ${(inf.triangles/10000).toFixed(1)} 萬三角形 · ${inf.calls} 次繪製`;
+    $('st2').textContent = `恐龍：${dt2.toLocaleString()} 三角形 · ${dc} 次繪製（含影子）`;
+    if (follow >= 0){ const d = dinos[follow]; $('sel').textContent = `跟隨 ${d.name}：${LABEL[d.state] || d.state} · ${['近', '中', '遠'][d.lod]}級 · ${Math.round(d.dist)} 公尺`; }
+    else $('sel').textContent = '點一下恐龍可以跟隨';
+    fN = 0; fT = now;
+  }
+}
+
+$("load").hidden = true;
+requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+}
+</script>
+</body>
+</html>
