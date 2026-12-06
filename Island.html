@@ -383,6 +383,15 @@ function build(seed){
     f *= sstep(V.r * 0.85, V.r * 1.25, Math.hypot(x - V.x, z - V.z)) * sstep(D.r * 0.5, D.r * 0.95, Math.hypot(x - D.x, z - D.z));
     return clamp(f, 0, 1);
   }
+  // 樹叢地圖：只看位置和 seed 的平滑雜訊（叢約 40～80 公尺，叢間留空地）；植物（Plants.html）與遠處地形的顏色、樹冠起伏共用這一份，所以遠看的樹叢和近看的樹叢位置一致
+  const CLS1 = (seed & 0xFFFF) * 7 + 11, CLS2 = (seed >>> 16) * 13 + 5, CL_GAP = 0.06, CL_DENSE = 1.56;
+  function vnoise(x, z, sd){ const xi = Math.floor(x), zi = Math.floor(z), u = smooth(x - xi), v = smooth(z - zi), a = hash(xi + CLS1, zi + CLS2, sd), b = hash(xi + 1 + CLS1, zi + CLS2, sd), c = hash(xi + CLS1, zi + 1 + CLS2, sd), d = hash(xi + 1 + CLS1, zi + 1 + CLS2, sd); return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; }
+  function clump(x, z){
+    const n = 0.62 * vnoise(x / 85, z / 85, 41) + 0.38 * vnoise(x / 34, z / 34, 43);
+    return CL_GAP + (CL_DENSE - CL_GAP) * sstep(0.40, 0.49, n);
+  }
+  // 有樹叢的森林密度：遠處地形的顏色與樹冠起伏用
+  const forestC = (x, z) => { const f = forest(x, z); return f < 0.02 ? f : clamp(f * clump(x, z), 0, 1); };
   // 地帶：0 水 1 海灘／沙洲 2 林地 3 岩壁 4 活火山 5 建築平原 6 草原 7 濕地 8 台地頂 9 峽谷谷底 10 死火山區
   function zoneOf(x, z, h, sl, cl, wt){
     if (wt) return 0;
@@ -429,7 +438,7 @@ function build(seed){
       case 8: return col.copy(PAL.scrub).lerp(PAL.scrub2, 0.5 + 0.5 * n).lerp(PAL.rock, sstep(T.top - 6, T.top - 12, h) * 0.5);
       case 6: col.copy(n > 0.1 ? PAL.prairie2 : PAL.prairie); if (nD(x * 0.05 + 9, z * 0.05 + 9) > 0.55) col.lerp(PAL.dirt, 0.35); return col;
     }
-    const f = forest(x, z);
+    const f = forestC(x, z);
     col.copy(n > 0.2 ? PAL.grass3 : n < -0.25 ? PAL.grass2 : PAL.grass);
     if (zn === 5) return col.lerp(PAL.grass3, 0.4);
     col.lerp(f > 0.75 ? PAL.jungle : PAL.floor, sstep(0.25, 0.65, f));
@@ -475,6 +484,8 @@ function build(seed){
   /* ---------- 7. 地形塊：5 層四分樹、用到才算、分幾次算 ---------- */
   const group = new THREE.Group(); group.userData.cat = 'terrain';
   const terrMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  const terrMatS = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });   // 遠處（第 2 層以上）用平滑明暗，不像近處一片片刻面
+  terrMatS.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); };   // 裙邊的背面不要翻轉法線（否則變黑）
   const TRI = NT * NT * 2 + 4 * NT * 2, VPT = TRI * 3, FPT = VPT * 3;   // 一塊的三角形數（含 4 邊的裙邊）、頂點數、浮點數
   const SLOTS = TB.slots;
   const levels = [];
@@ -482,10 +493,11 @@ function build(seed){
     const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3), cl = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3);
     pos.setUsage(THREE.DynamicDrawUsage); cl.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', pos); geo.setAttribute('color', cl); geo.setDrawRange(0, 0);
+    let nm = null; if (k >= 2){ nm = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3); nm.setUsage(THREE.DynamicDrawUsage); geo.setAttribute('normal', nm); }
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1e6);
-    const mesh = new THREE.Mesh(geo, terrMat); mesh.frustumCulled = false; mesh.castShadow = k === 0; mesh.receiveShadow = k === 0; mesh.userData.cat = 'terrain'; mesh.name = '地形層' + k;
+    const mesh = new THREE.Mesh(geo, k >= 2 ? terrMatS : terrMat); mesh.frustumCulled = false; mesh.castShadow = k === 0; mesh.receiveShadow = k === 0; mesh.userData.cat = 'terrain'; mesh.name = '地形層' + k;
     group.add(mesh);
-    levels.push({ geo, pos, cl, mesh, used: 0, tiles: [], slotOf: new Map() });
+    levels.push({ geo, pos, cl, nm, mesh, used: 0, tiles: [], slotOf: new Map() });
   }
   const tiles = new Map();
   const tkey = (k, i, j) => k * 10000 + j * 100 + i;
@@ -508,17 +520,23 @@ function build(seed){
       for (let j = 0; j < M; j++){
         for (let i = 0; i < M; i++){
           const q = j * M + i, h = hs[q]; if (h < 1.2) continue;
-          const x = x0 + i * cs, z = z0 + j * cs, f = forest(x, z); if (f < 0.3) continue;
+          const x = x0 + i * cs, z = z0 + j * cs, f = forestC(x, z); if (f < 0.3) continue;
           wInfo(x, z, h); if (_wt) continue;
           hp[q] = h + sstep(0.3, 0.7, f) * amp * (0.55 + 0.45 * hash(gi0 + i, gj0 + j, 77));
         }
         if ((j & 3) === 3) yield;
       }
     }
-    const pos = new Float32Array(FPT), cl = new Float32Array(FPT), cc = new Float32Array(NT * NT * 3);
+    const pos = new Float32Array(FPT), cl = new Float32Array(FPT), cc = new Float32Array(NT * NT * 3), nm = k >= 2 ? new Float32Array(FPT) : null;
+    // 平滑法線（只有遠處的層）：用格點高度差算，每個頂點依位置找到自己的格點
+    const gn = (q) => { const iq = q % M, jq = (q / M) | 0, hl = hp[jq * M + Math.max(iq - 1, 0)], hr = hp[jq * M + Math.min(iq + 1, M - 1)], hu = hp[Math.max(jq - 1, 0) * M + iq], hd = hp[Math.min(jq + 1, M - 1) * M + iq]; const dx = (hl - hr), dz = (hu - hd), dy = 2 * cs, l = Math.hypot(dx, dy, dz); return [dx / l, dy / l, dz / l]; };
     let p = 0, ymin = 1e9, ymax = -1e9;
     const gi0 = t.i * NT, gj0 = t.j * NT;
-    const push = (x, y, z, r, g, b) => { pos[p] = x; pos[p + 1] = y; pos[p + 2] = z; cl[p] = r; cl[p + 1] = g; cl[p + 2] = b; p += 3; };
+    const push = (x, y, z, r, g, b) => {
+      pos[p] = x; pos[p + 1] = y; pos[p + 2] = z; cl[p] = r; cl[p + 1] = g; cl[p + 2] = b;
+      if (nm){ const n = gn(Math.round((z - z0) / cs) * M + Math.round((x - x0) / cs)); nm[p] = n[0]; nm[p + 1] = n[1]; nm[p + 2] = n[2]; }
+      p += 3;
+    };
     for (let j = 0; j < NT; j++){
       for (let i = 0; i < NT; i++){
         const q0 = j * M + i, a00 = hs[q0], a10 = hs[q0 + 1], a01 = hs[q0 + M], a11 = hs[q0 + M + 1];
@@ -558,7 +576,7 @@ function build(seed){
       skirt(xE, hp[j * M + NT], za, xE, hp[(j + 1) * M + NT], zb, (j * NT + NT - 1) * 3);
     }
     for (let q = 1; q < hp.length; q++){ if (hp[q] < ymin) ymin = hp[q]; if (hp[q] > ymax) ymax = hp[q]; }
-    t.pos = pos; t.cl = cl; t.ymin = ymin; t.ymax = ymax;
+    t.pos = pos; t.cl = cl; t.nm = nm; t.ymin = ymin; t.ymax = ymax;
   }
 
   // 每格畫面：決定要畫哪些塊、補算還沒算的塊、換上去
@@ -603,7 +621,7 @@ function build(seed){
         const t = L.tiles[s];
         if (want.has(t.key)) continue;
         const last = L.used - 1, tl = L.tiles[last];
-        if (s !== last){ L.pos.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.cl.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.tiles[s] = tl; L.slotOf.set(tl.key, s); }
+        if (s !== last){ L.pos.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.cl.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); if (L.nm) L.nm.array.copyWithin(s * FPT, last * FPT, (last + 1) * FPT); L.tiles[s] = tl; L.slotOf.set(tl.key, s); }
         L.tiles.length = last; L.slotOf.delete(t.key); L.used = last; changed = true; L.dirty = 0;
       }
     }
@@ -612,11 +630,11 @@ function build(seed){
       if (L.slotOf.has(t.key)) continue;
       if (L.used >= SLOTS){ if (!sync.warned){ sync.warned = 1; console.warn('[地形] 這一層同時要畫的塊太多，超過', SLOTS); } continue; }
       const s = L.used++; L.tiles[s] = t; L.slotOf.set(t.key, s);
-      L.pos.array.set(t.pos, s * FPT); L.cl.array.set(t.cl, s * FPT); changed = true;
+      L.pos.array.set(t.pos, s * FPT); L.cl.array.set(t.cl, s * FPT); if (L.nm) L.nm.array.set(t.nm, s * FPT); changed = true;
     }
     if (changed) for (const L of levels){
       L.geo.setDrawRange(0, L.used * VPT);
-      L.pos.needsUpdate = true; L.cl.needsUpdate = true;
+      L.pos.needsUpdate = true; L.cl.needsUpdate = true; if (L.nm){ L.nm.needsUpdate = true; L.nm.updateRange.offset = 0; L.nm.updateRange.count = L.used * FPT; }
       L.pos.updateRange.offset = 0; L.pos.updateRange.count = L.used * FPT; L.cl.updateRange.offset = 0; L.cl.updateRange.count = L.used * FPT;
       L.mesh.visible = L.used > 0;
     }
@@ -751,7 +769,7 @@ function build(seed){
   return {
     seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, group, levels, stats, F,
     feat: { ridge, V, D, T, S, G, plains, lakes, rivers, crater, lag, islets, RM },
-    hAt, surfAt, waterAt, waterDist, zone, slope, forest, info,
+    hAt, surfAt, waterAt, waterDist, zone, slope, forest, clump, info,
     update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
     tick, dispose
   };
