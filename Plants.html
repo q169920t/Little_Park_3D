@@ -238,7 +238,7 @@ function build(W, opt){
     nears.forEach(x => x.geo.dispose()); mids.forEach(x => x.geo.dispose());
   });
   // 樹木：每種 4 種外觀，近看 120 面版、遠處 60 面版；樹幹和葉片卡各一個網格，4 種外觀併成一份
-  const T = PK.trees;
+  const T = PK.trees, FAR_LEAF = 32;   // 遠級樹：只畫樹葉，葉片約 32 面
   if (!barkDepth) barkDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   variantize(barkDepth);
   T.SPECIES.forEach((sp, si) => {
@@ -247,11 +247,12 @@ function build(W, opt){
     for (let v = 0; v < T.VARIANTS; v++){
       A.push(T.bake(si, v, T.NEAR)); Bk.push(T.bake(si, v, T.MID));
       // 遠級：同一套原型做法縮到 30～40 面左右（挑「面數不超過 50」的最小設定，有些樹種縮不下去就用 60 面版）
-      let fb = null; for (const b of [30, 36, 40, 46]){ const t = T.bake(si, v, b); if (t.tris <= 50){ fb = t; break; } } Fr.push(fb || Bk[v]);
+      // （2026-12-06 起）遠級只畫樹葉、不畫樹幹樹枝：樹幹樹枝在中級以內才畫。葉片卡數量以「葉片面數約 FAR_LEAF」為準，從不同預算挑最接近的
+      let fb = null, fe = 1e9; for (let b = 30; b <= 130; b += 6){ const t = T.bake(si, v, b), lt = t.tris - (t.bark.index ? t.bark.index.count : t.bark.attributes.position.count) / 3, e = Math.abs(lt - FAR_LEAF); if (lt >= FAR_LEAF * 0.6 && e < fe){ fe = e; fb = t; } } Fr.push(fb || Bk[v]);
       PK.perf.warn(nm(sp.id, v, '近級'), A[v].tris, B.unit.tree[0]); PK.perf.warn(nm(sp.id, v, '中級'), Bk[v].tris, B.unit.tree[1]);
     }
     const parts = (xs, dp) => [{ geo: mergeGeos(xs.map(x => x.bark)), mat: Mt.bark, depth: dp ? barkDepth : null }, { geo: mergeGeos(xs.map(x => x.leaf)), mat: Mt.leaf, depth: dp ? Mt.leafD : null }];
-    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: parts(Fr, false), crowns: A.map(x => x.crown), far: T.far(si), tree: true });
+    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: [{ geo: mergeGeos(Fr.map(x => x.leaf)), mat: Mt.leaf, depth: null }], crowns: A.map(x => x.crown), far: T.far(si), tree: true });
   });
   const byKey = {}; kinds.forEach(k => { byKey[k.key] = k; k.stage = stageOf(k.layer); });
   const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far || SPECIES.find(sp => sp.key === K.key).far); });
