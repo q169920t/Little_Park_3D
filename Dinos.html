@@ -177,7 +177,7 @@ function buildGeo(sp, L, seed){
   // 腿
   sp.legs.forEach((lg, li) => {
     const at = J[lg.at], sock = new V3(lg.x, at.y + lg.dy, at.z + lg.dz);
-    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, .08))];
+    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, lg.fl))];   // 腳掌：從腳踝斜向前下到趾尖（能轉動的一節）
     const bones = [lg.at, legB(li), legB(li)+1, legB(li)+2];
     const ss = L.legS;
     const sec = ss.map(s => { const i = Math.min(3, Math.floor(s)), t = s - i, j = Math.min(4, i+1);
@@ -250,7 +250,7 @@ function geoms(sp){
 }
 const LABEL = { walk: '散步', graze: '吃草', browse: '吃樹葉', idle: '張望', rest: '趴下休息', face: '轉向' };
 const tA = new V3(), tB = new V3(), tU = new V3(), tP = new V3(), tK = new V3(), tN = new V3(), tT = new V3(), DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
-const tQ = new THREE.Quaternion(), tQ2 = new THREE.Quaternion(), tQ3 = new THREE.Quaternion(), tQi = new THREE.Quaternion();
+const tQ = new THREE.Quaternion(), tQ2 = new THREE.Quaternion(), tQ3 = new THREE.Quaternion(), tQ4 = new THREE.Quaternion(), tQx = new THREE.Quaternion(), tQi = new THREE.Quaternion(), tV = new V3(), RIGHT = new V3(1, 0, 0);
 
 /* ---------- 入口區：只看 seed 挑一塊平原 ----------
    挑「旁邊森林最濃」的平原（腕龍要有林緣）；三角龍的 60×60 公尺範圍放在平原背離森林的一側，
@@ -277,7 +277,7 @@ function pickSite(W){
 /* ---------- 一隻恐龍 ---------- */
 class Dino {
   constructor(D, sp, x, z, yaw, tint, name, id){
-    Object.assign(this, { D, sp, x, z, yaw, name, id, speed: 0, state: 'idle', t: 1 + id, phase: id*0.37 % 1, lie: 0, np: 0, hy: 0, hyT: 0, pitch: 0,
+    Object.assign(this, { D, sp, x, z, yaw, name, id, speed: 0, state: 'idle', t: 1 + id, phase: id*0.37 % 1, lie: 0, sag: 0, np: 0, hy: 0, hyT: 0, pitch: 0,
       tx: x, tz: z, swx: 0, swz: 0, cyc: 0, goal: null, tree: null, blink: 2 + id, lookT: 0, lod: 0, frame: 0, dist: 1e9, hidden: true, acc: 0, R: mulberry32(50 + id) });
     this.g = new THREE.Group(); D.group.add(this.g);
     this.rig = buildRig(sp); this.g.add(this.rig.root);
@@ -285,12 +285,12 @@ class Dino {
     this.skel = new THREE.Skeleton(this.rig.bones);
     this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, color: tint });
     this.meshes = geoms(sp).map((geo, i) => { const m = new THREE.SkinnedMesh(geo, this.mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; m.name = sp.key + id + ':' + i; this.g.add(m); m.bind(this.skel); return m; });
-    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), sw: false, u: 0 }));
+    this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), sw: false, u: 0, th: 0, th0: 0 }));
     this.sphere = new THREE.Sphere(new V3(), sp.rad + 2);
     this.setLod(0); this.pose(0); this.g.visible = false;
   }
   neutral(lg, out){
-    const lz = lg.sz + this.lie*this.sp.lieFootZ*(lg.L.knee > 0 ? -1 : 1), lx = lg.sx*(1 + this.lie*0.35), c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const ta = (lg.L.toe || 0)*Math.sign(lg.L.x), lz = lg.sz + lg.L.fl*Math.cos(ta) + this.lie*this.sp.lieFootZ*(lg.L.knee > 0 ? -1 : 1), lx = lg.sx*(1 + this.lie*0.35) + lg.L.fl*Math.sin(ta), c = Math.cos(this.yaw), s = Math.sin(this.yaw);   // 腳點＝趾尖著地的位置（腳踝在它後上方）
     out.set(this.x + c*lx + s*lz, 0, this.z - s*lx + c*lz); out.y = this.D.H(out.x, out.z); return out;
   }
   rand(a, b){ return a + this.R()*(b - a); }
@@ -386,28 +386,35 @@ class Dino {
       f.p.lerpVectors(f.s, tA, smooth(u)); f.p.y = H(f.p.x, f.p.z) + sp.lift*Math.sin(Math.PI*u)*(1 - this.lie*0.7);
       if (f.u >= 1){ f.sw = false; f.p.y = H(f.p.x, f.p.z); if (this.D.onStep) this.D.onStep(this, i, f.p); } else nsw++;
     });
-    const lift = (i, mv) => { const f = this.feet[i]; f.sw = true; f.u = 0; f.s.copy(f.p); f.mv = mv; f.dur = mv ? 0.6 : sp.swingT; nsw++; };
+    const lift = (i, mv, why) => { if (this.D.why) this.D.why[why + this.sp.key + (nsw ? '2' : '1')] = (this.D.why[why + this.sp.key + (nsw ? '2' : '1')] || 0) + 1; const f = this.feet[i]; f.sw = true; f.u = 0; f.th0 = f.th; f.s.copy(f.p); f.mv = mv; f.dur = mv ? 0.6 : sp.swingT; nsw++; };
     if (sched){
       // 排程：每隻腳在自己的相位點抬起（側序：髖+、肩+、髖−、肩−），但不能同時抬兩隻以上
-      this.rig.legs.forEach((lg, i) => { const f = this.feet[i], cyc = Math.floor(this.cyc - lg.L.off); if (f.cyc === undefined) f.cyc = cyc; if (cyc !== f.cyc && !f.sw && nsw < 1){ f.cyc = cyc; lift(i, true); } });
+      this.rig.legs.forEach((lg, i) => { const f = this.feet[i], cyc = Math.floor(this.cyc - lg.L.off); if (f.cyc === undefined) f.cyc = cyc; if (cyc !== f.cyc && !f.sw && nsw < 1){ f.cyc = cyc; lift(i, true, 's'); } });
     } else {
       const thr = sp.stride*0.12; let best = -1, be = 0;
       this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > thr && e > be){ be = e; best = i; } });
-      if (best >= 0 && (nsw === 0 || (nsw === 1 && be > this.rig.legs[best].L.rch*0.9))) lift(best, false);
+      if (best >= 0 && (nsw === 0 || (nsw === 1 && be > this.rig.legs[best].L.rch*0.9))) lift(best, false, 'e');
     }
     // 安全網：腳離原位太遠（轉彎、急停）就立刻抬起來
-    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || nsw >= 2) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > lg.L.rch*0.95) lift(i, sched); });
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || nsw >= 2) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > lg.L.rch*(nsw ? 1.5 : 1.0)) lift(i, sched, 'x'); });   // 已經有一隻在空中時，要差更多才再抬一隻
+    // 腳掌滾動：站立期後段腳跟抬起（腳掌繞趾尖轉），腳往前擺時很快放平；抬腳時從當下的角度接下去，不會跳
+    const half = Math.max(0.2, sp.stride*sp.duty*0.5);
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i];
+      const thL = lg.L.thMax*0.7;   // 落地時腳尖先著地（腳跟微抬），腳踝比較高，腿才搆得到前面
+      if (f.sw){ f.th = f.th0*(1 - smooth(Math.min(1, f.u*2.2))) + thL*smooth(clamp((f.u - 0.5)/0.5, 0, 1)); return; }
+      this.neutral(lg, tA); const e = (f.p.x - tA.x)*dx + (f.p.z - tA.z)*dz, s = clamp((half - e)/(2*half), 0, 1);
+      f.th += ((thL*(1 - smooth(clamp(s/0.35, 0, 1))) + lg.L.thMax*smooth(clamp((s - 0.25)/0.5, 0, 1)))*(1 - this.lie) - f.th)*Math.min(1, dt*10); });
     // 身體重心跟著腳步移動：身體往「著地腳圍成的範圍中心」靠過去（抬哪隻腳，身體就往另外幾隻腳那邊靠），站穩
     const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
     let cx = 0, cz = 0, ns = 0;
     // 快要抬的那隻腳也先當成「已經抬起」：身體提早移過去，腳離地時重心就已經在另外三隻腳上方
     let soon = -1;
-    if (sched){ let bt = 0.1; this.rig.legs.forEach((lg, i) => { const t = Math.floor(this.cyc - lg.L.off) + 1 + lg.L.off - this.cyc; if (!this.feet[i].sw && t < bt){ bt = t; soon = i; } }); }
+    if (sched){ let bt = 0.16; this.rig.legs.forEach((lg, i) => { const t = Math.floor(this.cyc - lg.L.off) + 1 + lg.L.off - this.cyc; if (!this.feet[i].sw && t < bt){ bt = t; soon = i; } }); }
     else { let be = sp.stride*0.1; this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw) return; this.neutral(lg, tA); const e = Math.hypot(f.p.x - tA.x, f.p.z - tA.z); if (e > be){ be = e; soon = i; } }); }
-    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || i === soon) return; const ex = f.p.x - this.x, ez = f.p.z - this.z; cx += ex*rx + ez*rz; cz += ex*dx + ez*dz; ns++; });
+    this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; if (f.sw || i === soon) return; const ex = f.p.x - this.x - dx*lg.L.fl, ez = f.p.z - this.z - dz*lg.L.fl; cx += ex*rx + ez*rz; cz += ex*dx + ez*dz; ns++; });   // 用腳踝的位置（趾尖往回扣腳掌長）
     let tx = 0, tz = 0;
-    if (ns >= 2 && ns < 4){ tx = clamp(cx/ns, -sp.sway[0], sp.sway[0]); tz = clamp(cz/ns - sp.comZ, -sp.sway[1], sp.sway[1]); }
-    const k = Math.min(1, dt*12); this.swx += (tx - this.swx)*k; this.swz += (tz - this.swz)*k;
+    if (ns >= 2 && ns < 4){ tx = clamp(cx/ns*sp.swayG, -sp.sway[0], sp.sway[0]); tz = clamp(cz/ns - sp.comZ, -sp.sway[1], sp.sway[1]); }
+    const k = Math.min(1, dt*20); this.swx += (tx - this.swx)*k; this.swz += (tz - this.swz)*k;
   }
   snapFeet(){ this.rig.legs.forEach((lg, i) => { const f = this.feet[i]; this.neutral(lg, f.p); f.sw = false; f.u = 0; f.cyc = undefined; }); }
 
@@ -419,7 +426,7 @@ class Dino {
     this.pitch = Math.atan2(hF - hB, lz);
     this.g.position.set(this.x, hB, this.z); this.g.rotation.y = this.yaw;
     const bob = moving ? 0.035*Math.sin(this.phase*Math.PI*4) : 0;
-    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob;
+    R.root.position.y = sp.J[sp.hip][1] - this.lie*sp.lieDrop + bob - this.sag;   // sag：有腳踩的地方比身體預期的低（坡地）、腿搆不到時，身體自己蹲低一點
     R.root.position.x = this.swx*(1 - this.lie); R.root.position.z = sp.J[sp.hip][0] + this.swz*(1 - this.lie);
     R.root.rotation.x = -this.pitch;
     // 尾巴擺動（走路時大一點）
@@ -441,22 +448,27 @@ class Dino {
     // 腳：兩節腿的反向運算（IK），膝蓋／手肘朝「極點」方向彎（前腳手肘往後外、後腳膝蓋往前），腳掌貼地並朝向身體前方（前腳略朝外）
     this.g.updateMatrixWorld(true);
     tQ2.copy(this.g.quaternion);
+    let sagM = 0, sagS = 1e9;
     R.legs.forEach((lg, i) => {
       const L = lg.L, f = this.feet[i], l1 = L.l1, l2 = L.l2;
+      tQ3.setFromAxisAngle(UPV, (L.toe || 0)*Math.sign(L.x)); tQ3.premultiply(tQ2); tQ3.multiply(tQx.setFromAxisAngle(RIGHT, f.th));   // 腳掌方向：身體方向＋前腳朝外＋腳跟抬起 th
+      tV.set(0, -L.fh, L.fl).applyQuaternion(tQ3);                                   // 腳踝到趾尖的向量
       lg.up.getWorldPosition(tA); lg.par.getWorldQuaternion(tQ); tQi.copy(tQ).invert();
-      tB.copy(f.p); tB.y += L.fh; tB.sub(tA).applyQuaternion(tQi);                // 目標：腳踝，相對髖／肩接點，在上一節骨頭的座標系
-      const len = tB.length() || 1, d = clamp(len, Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.001);
+      tB.copy(f.p).sub(tV).sub(tA).applyQuaternion(tQi);                             // 目標：腳踝 ＝ 趾尖 − 腳掌向量，相對髖／肩接點，在上一節骨頭的座標系
+      const len = tB.length() || 1, d = clamp(len, Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.001), Lt = l1 + l2;
+      lg.lr = len/Lt;
+      if (!f.sw || this.lie < 0.05){ sagM = Math.max(sagM, len - 0.97*Lt); sagS = Math.min(sagS, 0.94*Lt - len); }
       tU.copy(tB).multiplyScalar(1/len);                                           // 朝目標的單位向量
       const a = (l1*l1 - l2*l2 + d*d)/(2*d), h = Math.sqrt(Math.max(0, l1*l1 - a*a));
       tP.set(Math.sign(L.x)*L.pole[0], 0, L.pole[1]); tP.addScaledVector(tU, -tP.dot(tU)); if (tP.lengthSq() < 1e-6) tP.set(0, 0, 1); tP.normalize();
       tK.copy(tU).multiplyScalar(a).addScaledVector(tP, h);                        // 膝蓋位置
       lg.up.quaternion.setFromUnitVectors(DOWN, tN.copy(tK).normalize());
-      tT.copy(tU).multiplyScalar(d).sub(tK).normalize().applyQuaternion(tQ3.copy(lg.up.quaternion).invert());
+      tT.copy(tU).multiplyScalar(d).sub(tK).normalize().applyQuaternion(tQ4.copy(lg.up.quaternion).invert());
       lg.lo.quaternion.setFromUnitVectors(DOWN, tT);
       lg.up.updateMatrixWorld(true); lg.lo.getWorldQuaternion(tQ);
-      tQ3.setFromAxisAngle(UPV, (L.toe || 0)*Math.sign(L.x)); tQ3.premultiply(tQ2);   // 想要的腳掌方向：身體方向＋前腳朝外
       lg.ft.quaternion.copy(tQ.invert()).multiply(tQ3);
     });
+    if (sagM > 0) this.sag = Math.min(0.6, this.sag + sagM*0.8); else if (sagS > 0 && this.sag > 0) this.sag = Math.max(0, this.sag - Math.min(sagS, 0.5)*0.04);   // 下一格用
   }
   setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); }
   dispose(){ this.skel.dispose(); this.mat.dispose(); }
@@ -484,54 +496,84 @@ function scaleSp(sp, k){
 scaleSp(TRI, 0.885);
 (function(){
   const set = (sp, l, o) => Object.assign(sp.legs[l], o);
+  /* 腿骨照化石長度（specs/20261206小園長_1-A比例表校對.md）：腿不再加長，站姿才不會蹲。
+     關節高度（髖、肩的接點離地）＝上段骨＋下段骨＋腳踝高度；背頂高度靠身體的厚度撐出來。腳掌是會轉的一節（ft 骨頭，fh＝腳踝離地、fl＝腳踝到趾尖往前的水平距離）。 */
+  // ---- 三角龍（遊戲全長 8.5 公尺 ＝ Erickson 1966 骨架 7.92 公尺 × 1.073） ----
+  const tz = 0.86;   // 頭骨：嘴尖到枕髁 1.41 公尺（化石 1.31 × 1.073），原來 1.64
+  TRI.J = [[-3.45,1.28],[-2.75,1.6],[-2.05,1.93],[-1.35,2.22],[-.68,2.4],[0,2.45],[1.25,2.38],[2.5,2.15],[3.05,2.03],[3.52,1.95]];
+  TRI.skull = TRI.skull.map(r => [r[0]*tz, r[1], r[2], r[3]]); TRI.jaw = TRI.jaw.map(r => [r[0]*tz, r[1], r[2], r[3]]); TRI.jawPivot[2] *= tz; TRI.beakZ *= tz; TRI.eye[2] *= tz;
+  TRI.horns.forEach(h => { h.b[2] *= tz; });
+  TRI.frill.H *= 1.3; TRI.frill.W *= 1.1;   // 頸盾加大：嘴尖到頸盾後緣 2.37 公尺（化石 2.21 × 1.073）
+  TRI.lieDrop = 1.28; TRI.lieFootZ = 0.55;
   // 腳的順序：0 髖 +x、1 髖 −x、2 肩 +x、3 肩 −x
-  [0, 1].forEach(i => set(TRI, i, { x: (i ? -1 : 1) * 0.58, l1: 1.15, l2: 1.0, pole: [0.1, 1] }));
-  [2, 3].forEach(i => set(TRI, i, { x: (i === 3 ? -1 : 1) * 0.72, l1: 1.1, l2: 1.0, pole: [0.4, -1], toe: 0.35 }));
-  [0, 1].forEach(i => set(BRA, i, { x: (i ? -1 : 1) * 1.4, l1: 2.6, l2: 2.4, pole: [0.05, 1] }));
-  [2, 3].forEach(i => set(BRA, i, { x: (i === 3 ? -1 : 1) * 1.35, l1: 3.1, l2: 2.9, pole: [0.1, -1], toe: 0.1 }));
-  [TRI, BRA].forEach(sp => sp.legs.forEach(l => { const J = sp.J[l.at], v = J[1] + l.dy - l.fh, L = l.l1 + l.l2; l.rch = Math.sqrt(Math.max(0, L*L - v*v)); }));   // 腳離原位水平方向最多能伸多遠
-[TRI, BRA].forEach(sp => { let m = 0, z = 0; sp.J.forEach((j, i) => { const seg = i ? Math.hypot(j[0] - sp.J[i-1][0], j[1] - sp.J[i-1][1]) : 1, w = sp.prof[i][0]*sp.prof[i][1]*seg; m += w; z += w*(j[0] - sp.J[sp.hip][0]); }); sp.comZ = z/m; });   // 重心的前後位置（相對髖）
-Object.assign(TRI, { walkV: 1.45, stride: 2.1, duty: 0.8, swingT: 0.5, sway: [0.6, 0.4], fr: 0.1 });
-  Object.assign(BRA, { walkV: 2.1, stride: 3.9, duty: 0.8, swingT: 1.0, sway: [1.3, 0.9], fr: 0.08 });
+  [0, 1].forEach(i => set(TRI, i, { x: (i ? -1 : 1) * 0.58, dy: -0.15, dz: -0.04, l1: 1.22, l2: 0.82, fh: 0.42, fl: 0.56, thMax: 0.5, pole: [0.1, 1] }));    // 股骨 1.22、脛骨 0.82、後腳掌 0.70
+  [2, 3].forEach(i => set(TRI, i, { x: (i === 3 ? -1 : 1) * 0.72, dy: -0.5, dz: 0.09, l1: 0.79, l2: 0.69, fh: 0.42, fl: 0.23, thMax: 0.6, pole: [0.4, -1], toe: 0.35 }));   // 肱骨 0.79、尺骨 0.69、前腳掌 0.46
+  // ---- 腕龍（Giraffatitan 柏林骨架，全長 21.5 公尺沿身體曲線量） ----
+  BRA.J = [[-7,2.4],[-5.6,2.95],[-4.2,3.45],[-2.8,3.8],[-1.4,4.05],[0,4.2],[2,4.5],[4,4.8],[5,6.2],[5.9,7.6],[6.7,9],[7.4,10.3],[8,11.3],[8.5,12]];
+  BRA.hip = 5; BRA.shoulder = 7; BRA.prof.splice(0, 1);   // 關節少一個（尾短了 → 少一節尾椎），截面表跟著少第一列
+  BRA.tail = [4, 3, 2, 1, 0]; BRA.neck = [[8,.24],[9,.2],[10,.2],[11,.18],[12,.18]];
+  BRA.legs.forEach(l => { l.at -= 1; });
+  BRA.lieDrop = 1.9; BRA.lieFootZ = 1.0;
+  [0, 1].forEach(i => set(BRA, i, { x: (i ? -1 : 1) * 1.4, dy: -0.7, dz: -0.1, l1: 2.0, l2: 1.2, fh: 0.45, fl: 0.45, thMax: 0.5, pole: [0.05, 1] }));   // 股骨 2.0、脛骨約 1.2
+  [2, 3].forEach(i => set(BRA, i, { x: (i === 3 ? -1 : 1) * 1.35, dy: -0.75, dz: 0.1, l1: 2.1, l2: 1.35, fh: 0.75, fl: 0.3, thMax: 0.4, pole: [0.1, -1], toe: 0.1 }));   // 肱骨 2.1、前臂約 1.3～1.4（待查）
+  [TRI, BRA].forEach(sp => sp.legs.forEach(l => { const J = sp.J[l.at], tl = l.thMax*0.7, v = J[1] + l.dy - (l.fh*Math.cos(tl) + l.fl*Math.sin(tl)), L = l.l1 + l.l2; l.rch = Math.sqrt(Math.max(0, L*L - v*v)); }));   // 腳離原位水平方向最多能伸多遠（以落地時腳尖先著地的姿勢算）
+  [TRI, BRA].forEach(sp => { let m = 0, z = 0; sp.J.forEach((j, i) => { const seg = i ? Math.hypot(j[0] - sp.J[i-1][0], j[1] - sp.J[i-1][1]) : 1, w = sp.prof[i][0]*sp.prof[i][1]*seg; m += w; z += w*(j[0] - sp.J[sp.hip][0]); }); sp.comZ = z/m; });   // 重心的前後位置（相對髖）
+  Object.assign(TRI, { walkV: 1.25, stride: 1.75, duty: 0.78, swingT: 0.5, sway: [0.32, 0.3], swayG: 1.8, fr: 0.08 });
+  Object.assign(BRA, { walkV: 1.15, stride: 2.6, duty: 0.78, swingT: 1.0, sway: [1.3, 0.9], swayG: 1.0, fr: 0.04 });
 })();
 
 /* ================= 比例表（公尺）與模型實際量到的值 =================
-   表裡的數字是「設計目標」：tools/dinoaudit.mjs 會量模型實際的長度，和表差超過 5% 就標紅。
-   來源欄：「規格」＝1-A 規格決定的值；「文獻區間」＝公開文獻常見範圍的中間值（尚未逐篇對照原文，要請 Chat 校對）；「原型」＝沿用原型的值（還沒有資料可對）。
+   每列：[代號, 名稱, 目標值, 出處與換算, 標記]。標記 'p'＝待查（沒有原文可對，驗收不算紅字，檢查模式與更新紀錄列出來），'e'＝推算值。
+   目標值是 tools/dinoaudit.mjs 的標準：模型實際長度和目標差超過 5% 就標紅。關節高度（髖、肩的接點離地）與背頂高度是分開的兩列，不要混用。
+   出處由 Chat 於 2026-12-06 校對（specs/20261206小園長_1-A比例表校對.md）；程式這邊沒有逐篇對照原文。
    倉庫是公開的：只記數字與出處，不放任何骨架圖、照片或掃描檔。 */
 const PROP = {
   tri: [
-    ['len',   '全長（尾尖到嘴尖）', 8.5, '規格 8～9 公尺'],
-    ['hipH',  '髖高',               2.1, '文獻區間（Paul & Christiansen 2000 一帶的骨架量測）'],
-    ['shH',   '肩高',               1.95, '文獻區間（同上）'],
-    ['head',  '頭骨長（不含頸盾突出）', 1.95, '文獻區間（成體頭骨約 2 公尺）'],
-    ['neck',  '頸長（肩到頭的關節）', 1.1, '文獻區間（角龍類脖子很短）'],
-    ['tail',  '尾長（髖到尾尖）',     3.8, '文獻區間'],
-    ['hl1',   '後腳 大腿',           1.15, '設計值：慢走時腿要略彎才踩得到步幅'],
-    ['hl2',   '後腳 小腿',           1.0, '同上'],
-    ['fl1',   '前腳 上臂',           1.1, '同上'],
-    ['fl2',   '前腳 前臂',           1.0, '同上'],
+    ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 8.5, '規格 8.5：Erickson 1966 骨架 7.92 × 1.073'],
+    ['skull',  '頭骨：嘴尖到頸盾後緣', 2.37, 'Erickson 1966：2.21 × 1.073'],
+    ['headC',  '頭骨：嘴尖到枕髁',   1.41, 'Erickson 1966：1.31 × 1.073'],
+    ['neck',   '頸（肩關節到頭的關節）', 1.01, 'Erickson 1966：頸椎 0.94 × 1.073'],
+    ['trunk',  '肩關節到髖關節',     2.64, 'Erickson 1966：2.46 × 1.073'],
+    ['tail',   '尾長（髖到尾尖）',    3.6, '推算：尾椎 2.77 加半段薦椎，× 1.073', 'e'],
+    ['backTop','背頂離地（薦椎棘最高處）', 3.13, 'Erickson 1966：2.92 × 1.073（背頂，不是關節）'],
+    ['hipJ',   '髖關節離地',         2.3, '推算：股骨＋脛骨＋腳踝高度，約 2.2～2.3', 'e'],
+    ['shJ',    '肩關節離地',         1.65, '設計值：規格沒給，由前肢骨長推出', 'p'],
+    ['hl1',    '後腳 股骨（大腿）',   1.22, 'Erickson 1966：1.14 × 1.073'],
+    ['hl2',    '後腳 脛骨（小腿）',   0.82, 'Erickson 1966：0.76 × 1.073'],
+    ['hf',     '後腳掌（腳踝到趾尖）', 0.70, 'Erickson 1966：第 III 趾 0.65 × 1.073'],
+    ['fl1',    '前腳 肱骨（上臂）',   0.79, 'Erickson 1966：0.74 × 1.073'],
+    ['fl2',    '前腳 尺骨（前臂）',   0.69, 'Erickson 1966：0.64 × 1.073'],
+    ['ff',     '前腳掌（腳踝到趾尖）', 0.46, 'Erickson 1966：第 III 指 0.43 × 1.073'],
   ],
   bra: [
-    ['len',   '全長（尾尖到嘴尖）',   21.5, '規格 21～22 公尺'],
-    ['hipH',  '髖高',               4.9, '文獻區間（腕龍髖比肩低）'],
-    ['shH',   '肩高',               5.9, '文獻區間（約 6 公尺）'],
-    ['headH', '頭高（頭的關節離地）', 12.0, '規格：頭高約 12 公尺'],
-    ['neck',  '頸長（肩到頭的關節）', 8.0, '文獻區間'],
-    ['tail',  '尾長（髖到尾尖）',     12.0, '文獻區間'],
-    ['hl1',   '後腳 大腿',           2.6, '設計值：慢走時腿要略彎才踩得到步幅'],
-    ['hl2',   '後腳 小腿',           2.4, '同上'],
-    ['fl1',   '前腳 上臂',           3.1, '同上'],
-    ['fl2',   '前腳 前臂',           2.9, '同上'],
+    ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 21.5, '規格 21～22：Janensch 22.16（修正值）× 0.97'],
+    ['headC',  '頭（頭的關節到嘴尖）', 1.15, '設計值：頭長待查', 'p'],
+    ['neck',   '頸（肩關節到頭的關節）', 8.5, 'Janensch 1950：8.78 × 0.97'],
+    ['trunk',  '肩關節到髖關節',     4.3, '推算：軀幹 3.8 加半段薦椎 0.5', 'e'],
+    ['tail',   '尾長（髖到尾尖）',    7.3, '推算：全長減頸、軀幹、薦椎、頭，頭長待查', 'e'],
+    ['headH',  '頭高（頭的關節離地）', 12.0, '規格：頭高約 12 公尺'],
+    ['backTop','背頂離地（髖上方）',   5.5, '文獻區間 5～6 的中間值（背頂，不是關節）', 'p'],
+    ['hipJ',   '髖關節離地',         3.5, '推算：股骨＋脛骨＋腳踝高度，約 3.4～3.6', 'e'],
+    ['shJ',    '肩關節離地',         4.15, '推算：約 4.0～4.3', 'e'],
+    ['hl1',    '後腳 股骨（大腿）',   2.0, 'Riggs 1904；Taylor 2009：2.03'],
+    ['hl2',    '後腳 脛骨（小腿）',   1.2, 'Janensch 1961 表 16：腓骨 1.19（HMN SII）'],
+    ['hf',     '後腳掌（腳踝到趾尖）', 0.64, '設計值：化石長度待查', 'p'],
+    ['fl1',    '前腳 肱骨（上臂）',   2.1, 'Riggs 1904：2.04（修復後約 2.16）'],
+    ['fl2',    '前腳 前臂（尺骨、橈骨）', 1.35, '待查 Janensch 1961，先取約 1.3～1.4', 'p'],
+    ['ff',     '前腳掌（腳踝到趾尖）', 0.81, '設計值：化石長度待查（腕龍類前腳掌骨較長）', 'p'],
   ],
 };
 const polyLen = (J, a, b) => { let t = 0; const lo = Math.min(a, b), hi = Math.max(a, b); for (let i = lo; i < hi; i++) t += Math.hypot(J[i+1][0] - J[i][0], J[i+1][1] - J[i][1]); return t; };
 function modelProps(sp){
-  const J = sp.J, n = J.length, hb = n - 1, g = geoms(sp)[0], pz = g.attributes.position;
-  let zmin = 1e9, zmax = -1e9; for (let i = 0; i < pz.count; i++){ const z = pz.getZ(i); if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
-  let sk0 = 1e9, sk1 = -1e9; sp.skull.forEach(r => { sk0 = Math.min(sk0, J[hb][0] + r[0]); sk1 = Math.max(sk1, J[hb][0] + r[0]); });
-  const [h0, h1] = sp.legs.filter(l => l.at === sp.hip), [f0] = sp.legs.filter(l => l.at === sp.shoulder);
-  return { len: zmax - zmin, hipH: J[sp.hip][1], shH: J[sp.shoulder][1], head: sk1 - sk0, headH: J[hb][1], neck: polyLen(J, sp.shoulder, hb), tail: polyLen(J, 0, sp.hip), hl1: h0.l1, hl2: h0.l2, fl1: f0.l1, fl2: f0.l2 };
+  const J = sp.J, n = J.length, hb = n - 1;
+  let sk1 = -1e9; sp.skull.forEach(r => { sk1 = Math.max(sk1, r[0]); });
+  const headC = sk1;   // 頭的關節（枕髁）到嘴尖
+  const [h0] = sp.legs.filter(l => l.at === sp.hip), [f0] = sp.legs.filter(l => l.at === sp.shoulder);
+  let skull = 0; if (sp.frill){ const F = sp.frill, vz = F.v[2]/Math.hypot(...F.v); skull = headC - (F.c[2] + vz*F.H); }
+  const pr = sp.prof[sp.hip];
+  return { len: polyLen(J, 0, hb) + headC, skull, headC, neck: polyLen(J, sp.shoulder, hb), trunk: (J[sp.shoulder][0] + f0.dz) - (J[sp.hip][0] + h0.dz), tail: polyLen(J, 0, sp.hip),
+    backTop: J[sp.hip][1] + pr[2] + pr[1], hipJ: J[sp.hip][1] + h0.dy, shJ: J[sp.shoulder][1] + f0.dy, headH: J[hb][1],
+    hl1: h0.l1, hl2: h0.l2, hf: Math.hypot(h0.fh, h0.fl), fl1: f0.l1, fl2: f0.l2, ff: Math.hypot(f0.fh, f0.fl) };
 }
 /* ================= 整體 ================= */
 function build(W, PL, opt){
@@ -622,7 +664,7 @@ function build(W, PL, opt){
     const gp = []; for (let k = -12; k <= 12; k++){ gp.push(k, 0, -12, k, 0, 12, -12, 0, k, 12, 0, k); }
     const grid = mk(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })));
     const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:6px;bottom:70px;z-index:50;max-width:92vw;max-height:55vh;overflow:auto;background:rgba(20,36,33,.82);color:#E3E1D4;font:11px/1.35 monospace;padding:6px 8px;border-radius:8px;pointer-events:none';
-    const rows = sp => { const m = modelProps(sp); return `<b>${sp.name}</b><br>` + PROP[sp.key].map(([k, nm, w]) => { const d = (m[k] - w)/w*100; return `${nm} ${w} → ${m[k].toFixed(2)} <span style="color:${Math.abs(d) <= 5 ? '#8fd19e' : '#ff8a73'}">${d.toFixed(1)}%</span>`; }).join('<br>'); };
+    const rows = sp => { const m = modelProps(sp); return `<b>${sp.name}</b><br>` + PROP[sp.key].map(([k, nm, w, , fl]) => { const d = (m[k] - w)/w*100, c = Math.abs(d) <= 5 ? '#8fd19e' : fl === 'p' ? '#e6c36a' : '#ff8a73'; return `${nm}${fl === 'p' ? '（待查）' : fl === 'e' ? '（推算）' : ''} ${w} → ${m[k].toFixed(2)} <span style="color:${c}">${d.toFixed(1)}%</span>`; }).join('<br>'); };
     el.innerHTML = '檢查模式：黃點＝足跡，紅球＝重心，藍線＝著地腳範圍，格線＝1 公尺<br>' + rows(TRI) + '<br>' + rows(BRA); document.body.appendChild(el);
     D.checkTick = camera => {
       let b = null; for (const d of D.dinos) if (!b || d.dist < b.dist) b = d; if (!b) return;

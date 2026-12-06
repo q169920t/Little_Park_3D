@@ -22,8 +22,8 @@ function inPage(SEC){
   const dt = 1 / 30, G = 9.81;
   // ---- 1 比例 ----
   for (const sp of [PK.dinos.TRI, PK.dinos.BRA]){
-    const m = PK.dinos.modelProps(sp), rows = PK.dinos.PROP[sp.key].map(([k, nm, want, src]) => ({ k, nm, want, got: +m[k].toFixed(3), diff: +((m[k] - want) / want * 100).toFixed(1), src }));
-    out.species[sp.key] = { name: sp.name, prop: rows, hipH: m.hipH };
+    const m = PK.dinos.modelProps(sp), rows = PK.dinos.PROP[sp.key].map(([k, nm, want, src, fl]) => ({ k, nm, want, got: +m[k].toFixed(3), diff: +((m[k] - want) / want * 100).toFixed(1), src, fl: fl || '' }));
+    out.species[sp.key] = { name: sp.name, prop: rows, hipH: m.hipJ };
   }
   // ---- 2、3 模擬 ----
   const rec = {}; for (const sp of [PK.dinos.TRI, PK.dinos.BRA]) rec[sp.key] = { slip: [], err: [], errBy: {}, steps: [], fr: [], com: { in: 0, tot: 0 }, stand: { in: 0, tot: 0 }, frames: 0 };
@@ -43,7 +43,7 @@ function inPage(SEC){
     for (let i = pts.length - 1; i >= 0; i--){ const p = pts[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(pts[i]); }
     return lo.slice(0, -1).concat(up.slice(0, -1)); };
   const inside = (h, q) => { if (h.length < 3) return false; for (let i = 0; i < h.length; i++){ const a = h[i], b = h[(i + 1) % h.length]; if ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) < 0) return false; } return true; };
-  const v3 = new THREE.Vector3();
+  const v3 = new THREE.Vector3(), vv = new THREE.Vector3(), qq = new THREE.Quaternion();
   const ds = D.dinos; ds.forEach(d => { d.simT = 0; d.simPath = 0; d.hidden = false; d.snapFeet(); d.stance = d.feet.map(() => null); });
   const stT = ds.map(() => ({}));
   for (let step = 0, N = Math.round(SEC / dt); step < N; step++){
@@ -55,14 +55,14 @@ function inPage(SEC){
       const R = rec[d.sp.key]; R.frames++;
       const stanceFeet = [];
       d.rig.legs.forEach((lg, i) => {
-        const f = d.feet[i]; lg.ft.getWorldPosition(v3);
-        const tx = f.p.x, ty = f.p.y + lg.L.fh, tz = f.p.z;
+        const f = d.feet[i]; lg.ft.getWorldPosition(v3); lg.ft.getWorldQuaternion(qq); v3.add(vv.set(0, -lg.L.fh, lg.L.fl).applyQuaternion(qq));   // 實際趾尖位置（腳踝＋腳掌向量）
+        const tx = f.p.x, ty = f.p.y, tz = f.p.z;
         const ee = Math.hypot(v3.x - tx, v3.y - ty, v3.z - tz); R.err.push(ee); const eb = d.state + (f.sw ? '/擺' : '/站') + (d.lie > 0.05 ? '/趴' : ''); (R.errBy[eb] = R.errBy[eb] || []).push(ee); if (ee > 0.3 && (R.bad = R.bad || []).length < 14) R.bad.push({ t: +t.toFixed(2), id: d.id, st: d.state, v: +d.speed.toFixed(2), leg: i, sw: f.sw, u: +f.u.toFixed(2), e: +ee.toFixed(2), tg: [+(tx - d.x).toFixed(2), +(tz - d.z).toFixed(2)], nsw: d.feet.filter(q => q.sw).length });
         if (!f.sw){
-          stanceFeet.push([f.p.x, f.p.z]);
+          stanceFeet.push([f.p.x, f.p.z], [f.p.x - Math.sin(d.yaw) * 0.6 * lg.L.fl, f.p.z - Math.cos(d.yaw) * 0.6 * lg.L.fl]);   // 著地範圍＝每隻腳掌前 60%（趾尖往回 0.6 倍腳掌長；後面的腳跟、腳踝不算）
           let s = d.stance[i]; if (!s){ s = d.stance[i] = { x: v3.x, z: v3.z, max: 0, cls: d.lastCls || 'trans' }; }
           s.max = Math.max(s.max, Math.hypot(v3.x - s.x, v3.z - s.z));
-        } else if (d.stance[i]){ R.slip.push(d.stance[i].max); if (d.stance[i].cls === 'steady') (R.slipS = R.slipS || []).push(d.stance[i].max); d.stance[i] = null; }
+        } else if (d.stance[i]){ R.slip.push(d.stance[i].max); if (d.stance[i].cls === 'steady'){ (R.slipS = R.slipS || []).push(d.stance[i].max); if (d.stance[i].max > 0.03){ const q = R.slipL = R.slipL || {}; q[i] = (q[i] || 0) + 1; } } d.stance[i] = null; }
       });
       // 重心：脊椎各節的位置，依該處身體粗細加權
       let mx = 0, mz = 0, mm = 0; const sp = d.sp;
@@ -72,9 +72,9 @@ function inPage(SEC){
       if (d.speed > sp.walkV * 0.5){ if (d.schedT === undefined) d.schedT = d.cyc; } else d.schedT = undefined;
       const cls = d.speed <= 0.3 ? 'stand' : d.speed <= sp.walkV * 0.5 ? 'shuffle' : (d.cyc - d.schedT >= 1.25 ? 'steady' : 'trans');
       d.lastCls = cls; const cc = R.cls = R.cls || {}; const ce = cc[cls] = cc[cls] || [0, 0]; ce[0]++; if (ok) ce[1]++;
-      if (cls === 'steady'){ R.steady = R.steady || [0, 0]; R.steady[0]++; if (ok) R.steady[1]++; }
-      if (d.speed > 0.3){ R.com.tot++; if (ok) R.com.in++; if (stanceFeet.length === 3){ const li = d.feet.findIndex(q => q.sw), dd = R.dbg = R.dbg || {}, e = dd[li] = dd[li] || { n: 0, cx: 0, cz: 0, ok: 0 }, cwx = mx / mm - d.x, cwz = mz / mm - d.z; e.n++; e.cx += cwx * Math.cos(d.yaw) - cwz * Math.sin(d.yaw); e.cz += cwx * Math.sin(d.yaw) + cwz * Math.cos(d.yaw); if (ok) e.ok++; }
-      const q = R.byN = R.byN || {}, kk = stanceFeet.length; q[kk] = q[kk] || [0, 0]; q[kk][0]++; if (ok) q[kk][1]++; } else { R.stand.tot++; if (ok) R.stand.in++; }
+      if (cls === 'steady'){ R.steady = R.steady || [0, 0]; R.steady[0]++; if (ok) R.steady[1]++; const sn = R.sn = R.sn || {}, kq = stanceFeet.length / 2; sn[kq] = sn[kq] || [0, 0]; sn[kq][0]++; if (ok) sn[kq][1]++; }
+      if (d.speed > 0.3){ R.com.tot++; if (ok) R.com.in++; if (stanceFeet.length === 6){ const li = d.feet.findIndex(q => q.sw), dd = R.dbg = R.dbg || {}, e = dd[li] = dd[li] || { n: 0, cx: 0, cz: 0, ok: 0 }, cwx = mx / mm - d.x, cwz = mz / mm - d.z; e.n++; e.cx += cwx * Math.cos(d.yaw) - cwz * Math.sin(d.yaw); e.cz += cwx * Math.sin(d.yaw) + cwz * Math.cos(d.yaw); if (ok) e.ok++; }
+      const q = R.byN = R.byN || {}, kk = stanceFeet.length / 2; q[kk] = q[kk] || [0, 0]; q[kk][0]++; if (ok) q[kk][1]++; } else { R.stand.tot++; if (ok) R.stand.in++; }
     }
   }
   const pct = (a, q) => { if (!a.length) return 0; a = a.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.floor(a.length * q))]; };
@@ -87,7 +87,7 @@ function inPage(SEC){
     o.slipSteady = { p95: +pct(R.slipS || [], 0.95).toFixed(4), max: +(R.slipS || []).reduce((a, b) => Math.max(a, b), 0).toFixed(4), n: (R.slipS || []).length };
     o.slip = { p95: +pct(R.slip, 0.95).toFixed(4), max: +R.slip.reduce((a, b) => Math.max(a, b), 0).toFixed(4), n: R.slip.length };
     o.errBy = {}; for (const k in R.errBy) o.errBy[k] = { n: R.errBy[k].length, p95: +pct(R.errBy[k], 0.95).toFixed(3), max: +R.errBy[k].reduce((a, b) => Math.max(a, b), 0).toFixed(3) };
-    o.bad = R.bad; o.byN = R.byN; o.dbg = R.dbg && Object.fromEntries(Object.entries(R.dbg).map(([k, e]) => [k, { n: e.n, cx: +(e.cx / e.n).toFixed(2), cz: +(e.cz / e.n).toFixed(2), ok: +(e.ok / e.n).toFixed(2) }]));
+    o.slipL = R.slipL; o.bad = R.bad; o.byN = R.byN; o.sn = R.sn; o.dbg = R.dbg && Object.fromEntries(Object.entries(R.dbg).map(([k, e]) => [k, { n: e.n, cx: +(e.cx / e.n).toFixed(2), cz: +(e.cz / e.n).toFixed(2), ok: +(e.ok / e.n).toFixed(2) }]));
     o.err = { p95: +pct(R.err, 0.95).toFixed(4), max: +R.err.reduce((a, b) => Math.max(a, b), 0).toFixed(4) };
     o.foot = { frontX: +fx.toFixed(3), hindX: +hx.toFixed(3), shoulderX: shX, track: +(2 * hx / hipH).toFixed(3), frontUnderShoulder: +Math.abs(fx - shX).toFixed(3), hindInside: hx < fx };
     o.gait = { v: +mv.toFixed(2), stride: +ms.toFixed(2), Fr: +Fr.toFixed(3), pred: +pred.toFixed(2), ratio: +(ms / pred).toFixed(2), n: fr.length };
@@ -128,13 +128,13 @@ export function fmtAudit(r){
   for (const k of ['tri', 'bra']){
     const o = r.species[k];
     L.push(`### ${o.name}`, '', '**1. 比例**（標準：和比例表差 ≤ 5%）', '', '| 項目 | 比例表 | 模型 | 差 | 來源 |', '|---|---|---|---|---|');
-    o.prop.forEach(p => L.push(`| ${p.nm} | ${p.want} | ${p.got} | ${Math.abs(p.diff) <= 5 ? '✅' : '❌'} ${p.diff}% | ${p.src} |`));
+    o.prop.forEach(p => L.push(`| ${p.nm}${p.fl === 'p' ? '（待查）' : p.fl === 'e' ? '（推算）' : ''} | ${p.want} | ${p.got} | ${Math.abs(p.diff) <= 5 ? '✅' : p.fl === 'p' ? '⚠️' : '❌'} ${p.diff}% | ${p.src} |`));
     L.push('', `**2. 不滑腳**（著地期間腳位移 ≤ 0.03 公尺；腳離目標 ≤ 0.05 公尺的畫面 95%）`, '',
       ok(o.slipSteady.p95 <= 0.03, `穩定步行的步：著地期間滑動 95% 在 ${o.slipSteady.p95} 公尺以內，最大 ${o.slipSteady.max}（${o.slipSteady.n} 步）`), '',
       `  - 全部的步（含起步、轉彎、吃草挪動）：95% 在 ${o.slip.p95} 公尺以內，最大 ${o.slip.max}（${o.slip.n} 步）`, '',
       ok(o.err.p95 <= 0.05, `腳離目標：95% 的畫面在 ${o.err.p95} 公尺以內，最大 ${o.err.max}`), '',
       ...Object.entries(o.errBy).map(([k, v]) => `  - 腳離目標（${k}）：${v.n} 格，95% ${v.p95}、最大 ${v.max}`), '',
-      '**3. 足跡與站穩**', '', ...(process.env.DINO_DEBUG ? ['bad: ' + JSON.stringify(o.bad), 'byN: ' + JSON.stringify(o.byN), 'dbg: ' + JSON.stringify(o.dbg)] : []),
+      '**3. 足跡與站穩**', '', ...(process.env.DINO_DEBUG ? ['bad: ' + JSON.stringify(o.bad), 'byN: ' + JSON.stringify(o.byN), 'slipL: ' + JSON.stringify(o.slipL), 'steadyN: ' + JSON.stringify(o.sn), 'dbg: ' + JSON.stringify(o.dbg)] : []),
       `- 腳距：後腳左右印中心距 ${(o.foot.track * o.hipH).toFixed(2)} 公尺 ＝ 髖高的 ${o.foot.track} 倍`,
       `- 前腳印離中線平均 ${o.foot.frontX}、肩膀關節在 ${o.foot.shoulderX}（差 ${o.foot.frontUnderShoulder}）；後腳印離中線平均 ${o.foot.hindX} → 後腳印在前腳印${o.foot.hindInside ? '內側' : '外側'}`,
       `- 走路：速度 ${o.gait.v} m/s、步幅 ${o.gait.stride} 公尺、Fr ${o.gait.Fr}（慢走區間 0.05～0.15）；公式預測步幅 ${o.gait.pred} → 實際／預測 ${o.gait.ratio}（${o.gait.n} 個樣本）`,
