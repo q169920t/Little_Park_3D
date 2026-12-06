@@ -41,7 +41,7 @@ const VIEWS = [
   ['拉近森林', c => ({ dist: 32, pitch: 0.62, ...c.forest })],
   ['低角度近看', c => ({ dist: 14, pitch: 0.24, ...c.forest })]
 ];
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info'] });
+const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
 const out = {};
 for (const gfx of ['hi', 'eco']){
   const ctx = await browser.newContext({ viewport: { width: 414, height: 896 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
@@ -94,15 +94,22 @@ for (const gfx of ['hi', 'eco']){
     const pts = []; for (let i = 0; i < route.length - 1; i++){ const a = route[i], b = route[i + 1], n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 17); for (let k = 0; k < n; k++) pts.push({ x: a.x + (b.x - a.x) * k / n, z: a.z + (b.z - a.z) * k / n }); }
     cam.anim = null; cam.dist = 60; cam.pitch = 0.5; W.stats.maxSlice = 0; W.stats.hist.length = 0; const PL = P.PL; PL.stats.maxSlice = 0; PL.stats.hist.length = 0; let late = 0, fr = 0;
     let worst = 0, sum = 0, cnt = 0, heap = 0;
-    const step = Math.max(1, Math.floor(pts.length / 220));
-    for (let i = 0; i < pts.length; i += step){
-      cam.tx = pts[i].x; cam.tz = pts[i].z; cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
-      await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
-      heap = Math.max(heap, performance.memory ? performance.memory.usedJSHeapSize : 0); fr++; if (PL.pending() > 0) late++;
+    const step = Math.max(1, Math.floor(pts.length / 220)), laps = [];
+    PL.stats.rbMax = 0; PL.stats.rbHist.length = 0;
+    for (let lap = 0; lap < 3; lap++){
+      let lapHeap = 0;
+      for (let i = 0; i < pts.length; i += step){
+        cam.tx = pts[i].x; cam.tz = pts[i].z; cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+        const hp = performance.memory ? performance.memory.usedJSHeapSize : 0; lapHeap = Math.max(lapHeap, hp); heap = Math.max(heap, hp); fr++; if (PL.pending() > 0) late++;
+      }
+      if (window.gc) window.gc(); await new Promise(r => setTimeout(r, 200));
+      laps.push({ peakMB: Math.round(lapHeap / 1048576), afterGcMB: Math.round((performance.memory ? performance.memory.usedJSHeapSize : 0) / 1048576) });
     }
+    const rh = PL.stats.rbHist.slice().sort((a, b) => a - b);
     const hs = W.stats.hist.slice().sort((a, b) => a - b), p95 = hs.length ? hs[Math.floor(hs.length * 0.95)] : 0;
     const ph = PL.stats.hist.slice().sort((a, b) => a - b);
-    return { plantP95: Math.round((ph.length ? ph[Math.floor(ph.length * 0.95)] : 0) * 10) / 10, plantMax: Math.round(PL.stats.maxSlice * 10) / 10, lateFrames: late, plantChunks: PL.stats.chunks, plantTotal: PL.stats.plants, p95Ms: Math.round(p95 * 10) / 10, maxSliceMs: Math.round(W.stats.maxSlice * 10) / 10, frames: Math.ceil(pts.length / step), meters: Math.round(pts.length * 17), heapMB: Math.round(heap / 1048576), frames2: fr, tiles: W.stats.tiles, maxStepMs: Math.round(W.stats.maxStep * 10) / 10 };
+    return { plantP95: Math.round((ph.length ? ph[Math.floor(ph.length * 0.95)] : 0) * 10) / 10, plantMax: Math.round(PL.stats.maxSlice * 10) / 10, lateFrames: late, laps, rebuildP95: Math.round((rh.length ? rh[Math.floor(rh.length * 0.95)] : 0) * 10) / 10, rebuildMax: Math.round(PL.stats.rbMax * 10) / 10, plantChunks: PL.stats.chunks, plantTotal: PL.stats.plants, p95Ms: Math.round(p95 * 10) / 10, maxSliceMs: Math.round(W.stats.maxSlice * 10) / 10, frames: Math.ceil(pts.length / step), meters: Math.round(pts.length * 17), heapMB: Math.round(heap / 1048576), frames2: fr, tiles: W.stats.tiles, maxStepMs: Math.round(W.stats.maxStep * 10) / 10 };
   });
   out[gfx].fly = fly;
   await ctx.close();
@@ -117,5 +124,7 @@ const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製�
 for (const g of ['hi', 'eco']) for (const v of VN) lines.push(row(g, v));
 lines.push('', '| 畫質 | 開啟到看見島（電腦軟體繪圖） | 粗略全島圖計算 | 開機時算的塊數 | 飛越全島每格補塊時間 | JS 記憶體尖峰 | 植物補塊每格（95%／最長） | 飛越時植物還沒種完的格數 |', '|---|---|---|---|---|---|---|---|');
 for (const g of ['hi', 'eco']){ const o = out[g].open, f = out[g].fly; lines.push(`| ${g === 'hi' ? '高' : '省電'} | ${o.readyMs} ms | ${o.buildMs} ms | ${o.tiles} | ${f.p95Ms} ms（95% 的格以內）／最長 ${f.maxSliceMs} ms（最大單步 ${f.maxStepMs} ms、${f.frames} 格、約 ${f.meters} 公尺、留著 ${f.tiles} 塊） | ${f.heapMB} MB | ${f.plantP95} ms／${f.plantMax} ms（留著 ${f.plantChunks} 塊、累計種 ${f.plantTotal} 棵） | ${f.lateFrames}／${f.frames2} |`); }
+lines.push('', '| 畫質 | 植物重排每次（95%／最長） | 連飛 3 圈：每圈記憶體尖峰 → 回收後（MB） |', '|---|---|---|');
+for (const g of ['hi', 'eco']){ const f = out[g].fly; lines.push(`| ${g === 'hi' ? '高' : '省電'} | ${f.rebuildP95} ms／${f.rebuildMax} ms | ${f.laps.map(l => l.peakMB + ' → ' + l.afterGcMB).join('；')} |`); }
 console.log(lines.join('\n'));
 if (arg('--json')) fs.writeFileSync(arg('--json'), JSON.stringify(out, null, 1));

@@ -280,7 +280,7 @@ function build(W, opt){
   const TREE_KEEP = 0.72, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
-  const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0 };
+  const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0, rbMax: 0, rbHist: [] };
   const key = (i, j) => j * 100 + i;
   function getChunk(i, j){
     const k = key(i, j); let c = chunks.get(k);
@@ -449,7 +449,7 @@ function build(W, opt){
     let s = ''; for (const c of list) s += c.key + ':' + c.lod + c.done + ';';
     s += (eco ? 'e' : 'h') + Math.floor(cp.x / 8) + ',' + Math.floor(cp.z / 8) + ',' + Math.floor(dy / 8);
     let changed = false;
-    if ((s !== sig && frame - lastRebuild >= 3) || force){ sig = s; lastRebuild = frame; rebuild(list); changed = true; }
+    if ((s !== sig && frame - lastRebuild >= 3) || force){ sig = s; lastRebuild = frame; const tr = performance.now(); rebuild(list); const rb = performance.now() - tr; if (rb > stats.rbMax) stats.rbMax = rb; if (stats.rbHist.length < 4000) stats.rbHist.push(rb); changed = true; }
     // 太遠、太久沒用的丟掉
     if (chunks.size > PB.cache){
       const old = []; chunks.forEach(c => { if (c.last < frame && c !== cur) old.push(c); });
