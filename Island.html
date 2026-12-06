@@ -53,7 +53,7 @@ PK.budget = {
   // 單件物件面數預算 [近, 中, 遠]
   unit: { tree: [120, 60, 20], shrub: [40, 15, 0] },
   // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
-  lod: { hi: { near: 60, mid: 130, ground: 30, lowNear: 30, lowMid: 100 }, eco: { near: 42, mid: 90, ground: 22, lowNear: 22, lowMid: 70 } },   // near／mid＝樹；lowNear／lowMid＝蕨類、灌木、蘆葦等矮植物,
+  lod: { hi: { near: 60, mid: 130, ground: 30, lowNear: 25, lowMid: 35 }, eco: { near: 42, mid: 90, ground: 22, lowNear: 18, lowMid: 28 } },   // near／mid＝樹；lowNear／lowMid＝蕨類、灌木、蘆葦等矮植物,
   // 大島地形（第 1 批）：5 層（2.5／5／10／20／40 公尺一格），離鏡頭「實際位置」多遠換成下一層較粗的；全部從這裡讀
   terrain: {
     world: 5120,                 // 世界邊長（公尺）
@@ -69,7 +69,7 @@ PK.budget = {
   plants: {
     chunk: 80,                   // 一塊 80×80 公尺（和最細一層地形塊對齊）
     // 離鏡頭多近才種：trees＝樹（近、中、遠三級都是從這裡來）、low＝巨型蕨類／灌木／蘆葦／水草、ground＝草／苔蘚／落葉
-    gen: { hi: { trees: 380, low: 200, ground: 90 }, eco: { trees: 240, low: 130, ground: 55 } },
+    gen: { hi: { trees: 320, low: 200, ground: 90 }, eco: { trees: 200, low: 130, ground: 55 } },
     cache: 150,                  // 最多留幾塊種好的資料
     cap: { tall: 4000, mid: 4500, low: 5000, ground: 5000, water: 2000, far: 25000, farTree: 6000 }   // 每個網格最多畫幾棵（超過會丟掉並在主控台警告）
   }

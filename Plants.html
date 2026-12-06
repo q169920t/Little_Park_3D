@@ -267,17 +267,17 @@ function build(W, opt){
     if (depth) m.customDepthMaterial = depth;
     group.add(m); return m;
   };
-  const mkAll = (K, parts, n, shadow) => parts.map(pt => mk(pt.geo, pt.mat, n, shadow, pt.depth, K.nv));
+  const mkAll = (K, parts, n, shadow, lv) => parts.map((pt, i) => { const m = mk(pt.geo, pt.mat, n, shadow, pt.depth, K.nv); m.name = K.key + ':' + lv + i; return m; });
   for (const K of kinds){
     const cap = PB.cap[K.layer];
     K.cap = cap;
-    K.nearM = mkAll(K, K.near, cap, !!K.tree);   // 影子只給近級的樹；中級、遠級的樹和所有低矮植物都不投影
-    if (K.mid) K.midM = mkAll(K, K.mid, cap, false);
-    if (K.farT) K.farM = mkAll(K, K.farT, PB.cap.farTree, false);
+    K.nearM = mkAll(K, K.near, cap, !!K.tree, 'near');   // 影子只給近級的樹；中級、遠級的樹和所有低矮植物都不投影
+    if (K.mid) K.midM = mkAll(K, K.mid, cap, false, 'mid');
+    if (K.farT) K.farM = mkAll(K, K.farT, PB.cap.farTree, false, 'far');
   }
 
   /* ---------- 一塊的資料與種植 ---------- */
-  const TREE_KEEP = 0.78, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
+  const TREE_KEEP = 0.72, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
   const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0 };
@@ -369,7 +369,7 @@ function build(W, opt){
             } else {
               if (zn === 2 || zn === 8 || zn === 9 || zn === 7){ p = (zn === 7 ? 0.04 : 0.06 * f) + (P.wd < 14 ? 0.16 * (1 - P.wd / 14) : 0) + (zn === 9 ? 0.03 : 0); k = 'fern'; }
             }
-            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5);   // 樹成叢；蕨類跟著叢但較不明顯
+            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5) * 0.7;   // 樹成叢；蕨類跟著叢但較不明顯
             if (p > 0 && r() < p) plant(k, x, z, P.h - 0.15, layer === 'tall' ? 0.85 + r() * 0.35 : 0.85 + r() * 0.3, 0.03);
           }
         } else if (stage === 2){
@@ -384,7 +384,7 @@ function build(W, opt){
               else if (zn === 5 || zn === 1){ p = 0.01; k = 'shrub'; }
               else if (zn === 3){ p = 0.02; k = pick({ bigfern: 0.5, shrub: 0.5 }); }
               else if (zn === 4 || zn === 10){ p = 0.006; k = 'shrub'; }
-              p *= Math.pow(P.cl, 0.5) * 0.92;   // 灌木、蕨類再少 8%
+              p *= Math.pow(P.cl, 0.5) * 0.6;   // 灌木、蕨類減量
               if (p > 0 && r() < p) plant(k, x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
             }
           }
@@ -492,8 +492,7 @@ function build(W, opt){
           if (d2 < per){ if (nn < K.cap) put(K.nearM, M, C.c, C.v, q, nn++); else if (!warned){ warned = true; console.warn('[植物] 網格容量不夠，超過的丟掉：', K.key); } }
           else if (ground) continue;
           else if (d2 < mid2 && K.midM && !(eco && tree)){ if (nm_ < K.cap) put(K.midM, M, C.c, C.v, q, nm_++); }   // 省電：樹跳過中級，直接用遠級
-          else if (K.farM){ if (nf < capF) put(K.farM, M, C.c, C.v, q, nf++); }
-          else if (K.midM){ if (nm_ < K.cap) put(K.midM, M, C.c, C.v, q, nm_++); }
+          else if (K.farM){ if (nf < capF && !(eco && (q * 7) % 20 >= 12)) put(K.farM, M, C.c, C.v, q, nf++); }   // 省電：遠級的樹只留 60%
         }
       }
       const up = (ms, n) => { if (!ms) return; for (const m of ms){ m.count = n; m.visible = n > 0; m.instanceMatrix.updateRange.offset = 0; m.instanceMatrix.updateRange.count = n * 16; m.instanceColor.updateRange.offset = 0; m.instanceColor.updateRange.count = n * 3; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; m.geometry.attributes.iVar.needsUpdate = true; } };
