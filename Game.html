@@ -24,9 +24,11 @@ const UPGRADES = {
   // 例：2: o => { o.park.dinos = o.park.dinos || []; return o; },
 };
 let S = null;   // { seed, day, time, money, park, meta }
+// 世界版本號（地形與植物的生成方式版本，記在存檔 meta.worldVer；不是 SAVE_VER）。之後若要改島的生成方式，把舊版程式整份留著，依這個號碼讓舊島保持原樣
+const WORLD_VER = 1;
 const MIN_PER_SEC = 1.2;   // 遊戲時間：每真實 1 秒 = 遊戲 1.2 分鐘（遊戲 1 天 = 真實 20 分鐘）
 function newSeed(){ return 1 + Math.floor(Math.random() * 2147483646); }
-function newPark(){ return { seed: newSeed(), day: 1, time: 8 * 60, money: 0, park: {}, meta: { created: Date.now(), play: 0 } }; }
+function newPark(){ return { seed: newSeed(), day: 1, time: 8 * 60, money: 0, park: {}, meta: { created: Date.now(), play: 0, worldVer: WORLD_VER } }; }
 // 讀檔：依 ver 一路升級到最新版，再把每個欄位整理成正確的型別。讀不懂的回傳 null；比這個程式還新的丟 NEWER
 function migrate(o){
   if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
@@ -36,13 +38,17 @@ function migrate(o){
   while (v < SAVE_VER){ v++; o = UPGRADES[v](o); o.ver = v; }
   const seed = Math.floor(+o.seed);
   if (!(seed > 0)) return null;
+  const meta = o.meta && typeof o.meta === 'object' ? o.meta : {};
+  const wv = Math.floor(+meta.worldVer) || 1;   // 沒記的舊存檔都是第 1 版的島
+  if (wv > WORLD_VER) throw new Error('NEWER');
+  meta.worldVer = wv;
   return {
     seed,
     day: Math.max(1, Math.floor(+o.day || 0)),
     time: clamp(+o.time || 0, 0, 1439.99),
     money: Number.isFinite(+o.money) ? +o.money : 0,
     park: o.park && typeof o.park === 'object' ? o.park : {},
-    meta: o.meta && typeof o.meta === 'object' ? o.meta : {}
+    meta
   };
 }
 function serialize(){
