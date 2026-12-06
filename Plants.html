@@ -1,7 +1,7 @@
 <script>
 /* 小園長：植被 — 五層、全部用 InstancedMesh（同一種植物一次畫完）
    每種植物 3～4 種外觀；每棵隨機大小、方向、顏色深淺。
-   遠近細節：近處完整（near）、遠處簡化（mid）、很遠只剩樹冠剪影（far）。
+   遠近細節：近處完整（near）、中距離簡化（mid，約 60 面）、很遠用同一套原型縮到 30～50 面的輕量樹（farM）。
    【大島（第 2 批）】改成「鏡頭附近的 80×80 公尺區塊才種」：
    - 每一塊的亂數由 seed＋塊座標算出，所以不管哪一塊先種、什麼時候種，結果都一樣；
    - 一塊分三段種（樹／低矮植物／地面草），離鏡頭越近才種越多段；每一格畫面只種一點點；
@@ -243,13 +243,15 @@ function build(W, opt){
   variantize(barkDepth);
   T.SPECIES.forEach((sp, si) => {
     const Mt = T.mats(si); variantize(Mt.bark); variantize(Mt.leaf); variantize(Mt.leafD);
-    const A = [], Bk = [];
+    const A = [], Bk = [], Fr = [];
     for (let v = 0; v < T.VARIANTS; v++){
       A.push(T.bake(si, v, T.NEAR)); Bk.push(T.bake(si, v, T.MID));
+      // 遠級：同一套原型做法縮到 30～40 面左右（挑「面數不超過 50」的最小設定，有些樹種縮不下去就用 60 面版）
+      let fb = null; for (const b of [30, 36, 40, 46]){ const t = T.bake(si, v, b); if (t.tris <= 50){ fb = t; break; } } Fr.push(fb || Bk[v]);
       PK.perf.warn(nm(sp.id, v, '近級'), A[v].tris, B.unit.tree[0]); PK.perf.warn(nm(sp.id, v, '中級'), Bk[v].tris, B.unit.tree[1]);
     }
     const parts = (xs, dp) => [{ geo: mergeGeos(xs.map(x => x.bark)), mat: Mt.bark, depth: dp ? barkDepth : null }, { geo: mergeGeos(xs.map(x => x.leaf)), mat: Mt.leaf, depth: dp ? Mt.leafD : null }];
-    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), crowns: A.map(x => x.crown), far: T.far(si), tree: true });
+    kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: parts(Fr, false), crowns: A.map(x => x.crown), far: T.far(si), tree: true });
   });
   const byKey = {}; kinds.forEach(k => { byKey[k.key] = k; k.stage = stageOf(k.layer); });
   const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far || SPECIES.find(sp => sp.key === K.key).far); });
@@ -271,12 +273,11 @@ function build(W, opt){
     K.cap = cap;
     K.nearM = mkAll(K, K.near, cap, !!K.tree);   // 影子只給近級的樹；中級、遠級的樹和所有低矮植物都不投影
     if (K.mid) K.midM = mkAll(K, K.mid, cap, false);
+    if (K.farT) K.farM = mkAll(K, K.farT, PB.cap.farTree, false);
   }
-  const farGeo = new THREE.IcosahedronGeometry(1, 0);
-  const far = mk(farGeo, farMat, PB.cap.far, false);
 
   /* ---------- 一塊的資料與種植 ---------- */
-  const TREE_KEEP = 0.85, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
+  const TREE_KEEP = 0.78, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
   const stats = { chunks: 0, built: 0, maxSlice: 0, hist: [], plants: 0, late: 0 };
@@ -341,10 +342,6 @@ function build(W, opt){
       pos.set(x, y, z); sc.set(s * (0.9 + r() * 0.2), s, s * (0.9 + r() * 0.2));
       m4.compose(pos, q, sc); for (let t = 0; t < 16; t++) C.m.push(m4.elements[t]);
       const kk = 0.86 + r() * 0.28; cl.setRGB(kk * (1 + (r() - 0.5) * 0.1), kk, kk * (1 + (r() - 0.5) * 0.1)); C.c.push(cl.r, cl.g, cl.b); C.v.push(vi);
-      if (K.crowns){
-        const cr = K.crowns[vi]; pos.set(x, y + cr.y * s, z); sc.set(cr.r * s, cr.h * s, cr.r * s); mf.compose(pos, q, sc); for (let t = 0; t < 16; t++) C.f.push(mf.elements[t]);
-        const fcc = farCol[k]; C.fc.push(fcc.r * cl.r, fcc.g * cl.g, fcc.b * cl.b);
-      }
     }
     const nearRidge = Math.hypot(c.x0 + CHK / 2 - R0.x, c.z0 + CHK / 2 - R0.z) < R0.r + 90;
     for (let gz = 0; gz < CPT; gz++){
@@ -387,7 +384,7 @@ function build(W, opt){
               else if (zn === 5 || zn === 1){ p = 0.01; k = 'shrub'; }
               else if (zn === 3){ p = 0.02; k = pick({ bigfern: 0.5, shrub: 0.5 }); }
               else if (zn === 4 || zn === 10){ p = 0.006; k = 'shrub'; }
-              p *= Math.pow(P.cl, 0.5);
+              p *= Math.pow(P.cl, 0.5) * 0.92;   // 灌木、蕨類再少 8%
               if (p > 0 && r() < p) plant(k, x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
             }
           }
@@ -470,42 +467,38 @@ function build(W, opt){
   }
   const _o = { n: 0 };
   function rebuild(list){
-    let nf = 0;
     const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'];
     const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground, nl2 = LD.lowNear * LD.lowNear, ml2 = LD.lowMid * LD.lowMid;
+    const put = (ms, M, Cc, Cv, q, o) => { for (const m of ms){ m.instanceMatrix.array.set(M.subarray(q * 16, q * 16 + 16), o * 16); m.instanceColor.array.set(Cc.subarray(q * 3, q * 3 + 3), o * 3); m.geometry.attributes.iVar.array[o] = Cv[q]; } };
     for (const K of kinds){
-      let nn = 0, nm_ = 0;
-      const cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage, ground = K.layer === 'ground';
+      let nn = 0, nm_ = 0, nf = 0;
+      const cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage, ground = K.layer === 'ground', tree = !!K.tree, capF = PB.cap.farTree;
       for (const c of list){
         if (c.done < st) continue;
         const S = c.st[st]; if (!S) continue; const C = S[K.key]; if (!C) continue;
-        let L = c.lod; if (eco && K.crowns && L === 1) L = 0;   // 省電：中級的樹直接畫成遠處的樹冠剪影
-        if (L === 0 && K.crowns){
-          const n = Math.min(C.n, PB.cap.far - nf); if (n > 0){ far.instanceMatrix.array.set(C.f.subarray(0, n * 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(0, n * 3), nf * 3); nf += n; }
-          continue;
+        const L = c.lod;
+        if (L === 0){   // 整塊都在中級距離以外：樹全部用遠級輕量樹，其他植物不畫
+          if (!K.farM) continue;
+          const n = Math.min(C.n, capF - nf); if (n <= 0) continue;
+          for (const m of K.farM){ m.instanceMatrix.array.set(C.m.subarray(0, n * 16), nf * 16); m.instanceColor.array.set(C.c.subarray(0, n * 3), nf * 3); m.geometry.attributes.iVar.array.set(C.v.subarray(0, n), nf); }
+          nf += n; continue;
         }
-        if (L === 0 || (L === 1 && !K.midM)) continue;
+        if (L === 1 && !K.midM) continue;
         // 每一棵自己看離鏡頭多遠決定用哪一級（整塊 80 公尺一起決定會讓鏡頭站的那塊全用最細的）
-        const M = C.m, tree = !!K.tree, per = ground ? gr2 : tree ? nr2 : nl2, mid2 = tree ? md2 : ml2;
+        const M = C.m, per = ground ? gr2 : tree ? nr2 : nl2, mid2 = tree ? md2 : ml2;
         for (let q = 0; q < C.n; q++){
           if (cut < 1 && (q * 7) % 20 >= 11) continue;
           const dx = M[q * 16 + 12] - cp.x, dz = M[q * 16 + 14] - cp.z, dh = Math.max(0, cp.y - M[q * 16 + 13]), d2 = dx * dx + dz * dz + dh * dh;   // 用這棵樹自己的高度算離鏡頭多遠（山頂不會一律當成很遠）
-          let ms, o;
-          if (d2 < per){ ms = K.nearM; o = nn; }
+          if (d2 < per){ if (nn < K.cap) put(K.nearM, M, C.c, C.v, q, nn++); else if (!warned){ warned = true; console.warn('[植物] 網格容量不夠，超過的丟掉：', K.key); } }
           else if (ground) continue;
-          else if (d2 < mid2 && K.midM && !(eco && K.crowns)){ ms = K.midM; o = nm_; }
-          else if (K.crowns){ if (nf < PB.cap.far){ far.instanceMatrix.array.set(C.f.subarray(q * 16, q * 16 + 16), nf * 16); far.instanceColor.array.set(C.fc.subarray(q * 3, q * 3 + 3), nf * 3); nf++; } continue; }
-          else if (K.midM){ ms = K.midM; o = nm_; }
-          else continue;
-          if (o >= K.cap){ if (!warned){ warned = true; console.warn('[植物] 網格容量不夠，超過的丟掉：', K.key); } continue; }
-          for (const m of ms){ m.instanceMatrix.array.set(M.subarray(q * 16, q * 16 + 16), o * 16); m.instanceColor.array.set(C.c.subarray(q * 3, q * 3 + 3), o * 3); m.geometry.attributes.iVar.array[o] = C.v[q]; }
-          if (ms === K.nearM) nn++; else nm_++;
+          else if (d2 < mid2 && K.midM && !(eco && tree)){ if (nm_ < K.cap) put(K.midM, M, C.c, C.v, q, nm_++); }   // 省電：樹跳過中級，直接用遠級
+          else if (K.farM){ if (nf < capF) put(K.farM, M, C.c, C.v, q, nf++); }
+          else if (K.midM){ if (nm_ < K.cap) put(K.midM, M, C.c, C.v, q, nm_++); }
         }
       }
       const up = (ms, n) => { if (!ms) return; for (const m of ms){ m.count = n; m.visible = n > 0; m.instanceMatrix.updateRange.offset = 0; m.instanceMatrix.updateRange.count = n * 16; m.instanceColor.updateRange.offset = 0; m.instanceColor.updateRange.count = n * 3; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; m.geometry.attributes.iVar.needsUpdate = true; } };
-      up(K.nearM, nn); up(K.midM, nm_);
+      up(K.nearM, nn); up(K.midM, nm_); up(K.farM, nf);
     }
-    far.count = nf; far.visible = nf > 0; far.instanceMatrix.updateRange.offset = 0; far.instanceMatrix.updateRange.count = nf * 16; far.instanceColor.updateRange.offset = 0; far.instanceColor.updateRange.count = nf * 3; far.instanceMatrix.needsUpdate = true; far.instanceColor.needsUpdate = true;
   }
   // 一開始：先把鏡頭腳下約 250 公尺（省電 150）內的種好，其餘邊走邊補
   function prime(camera){
@@ -516,8 +509,8 @@ function build(W, opt){
   function setEco(v){ eco = !!v; sig = ''; }
   function dispose(){
     // 樹木的網格和材質是 PK.trees 共用的快取，不在這裡丟掉
-    for (const K of kinds){ K.near.forEach(pt => pt.geo.dispose()); if (K.mid) K.mid.forEach(pt => pt.geo.dispose()); }
-    farGeo.dispose(); farMat.dispose(); for (const k in mats) mats[k].dispose();
+    for (const K of kinds){ K.near.forEach(pt => pt.geo.dispose()); if (K.mid) K.mid.forEach(pt => pt.geo.dispose()); if (K.farT) K.farT.forEach(pt => pt.geo.dispose()); }
+    for (const k in mats) mats[k].dispose();
     group.children.forEach(m => { if (m.dispose) m.dispose(); });
   }
   // 量測用：用同樣的規則把一塊種出來（不管先後順序，結果一樣）

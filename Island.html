@@ -71,7 +71,7 @@ PK.budget = {
     // 離鏡頭多近才種：trees＝樹（近、中、遠三級都是從這裡來）、low＝巨型蕨類／灌木／蘆葦／水草、ground＝草／苔蘚／落葉
     gen: { hi: { trees: 480, low: 200, ground: 90 }, eco: { trees: 320, low: 130, ground: 55 } },
     cache: 150,                  // 最多留幾塊種好的資料
-    cap: { tall: 4000, mid: 4500, low: 5000, ground: 5000, water: 2000, far: 25000 }   // 每個網格最多畫幾棵（超過會丟掉並在主控台警告）
+    cap: { tall: 4000, mid: 4500, low: 5000, ground: 5000, water: 2000, far: 25000, farTree: 6000 }   // 每個網格最多畫幾棵（超過會丟掉並在主控台警告）
   }
 };
 PK.wind = { value: 0 };   // 植物、水面搖動用的時間（主迴圈每幀更新）
