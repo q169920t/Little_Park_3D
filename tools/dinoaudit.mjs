@@ -138,7 +138,7 @@ export function fmtAudit(r){
       `- 腳距：後腳左右印中心距 ${(o.foot.track * o.hipH).toFixed(2)} 公尺 ＝ 髖高的 ${o.foot.track} 倍`,
       `- 前腳印離中線平均 ${o.foot.frontX}、肩膀關節在 ${o.foot.shoulderX}（差 ${o.foot.frontUnderShoulder}）；後腳印離中線平均 ${o.foot.hindX} → 後腳印在前腳印${o.foot.hindInside ? '內側' : '外側'}`,
       `- 走路：速度 ${o.gait.v} m/s、步幅 ${o.gait.stride} 公尺、Fr ${o.gait.Fr}（慢走區間 0.05～0.15）；公式預測步幅 ${o.gait.pred} → 實際／預測 ${o.gait.ratio}（${o.gait.n} 個樣本）`,
-      '', ok(o.com.steadyIn >= 0.95, `穩定步行時重心在著地腳圍成的範圍內：${(o.com.steadyIn * 100).toFixed(1)}%（${o.com.steadyN} 格）`), '',
+      '', ok(o.com.standIn >= 0.8, `站著時重心在著地腳圍成的範圍內：${(o.com.standIn * 100).toFixed(1)}%（標準 ≥ 80%，2026-12-07 使用者決定只算站著）`), `（參考）穩定步行時：${(o.com.steadyIn * 100).toFixed(1)}%（${o.com.steadyN} 格）；走路靠動態平衡，不列入驗收`, '',
       `  - 各種情況：${Object.entries(o.cls).map(([k, v]) => ({ steady: '穩定步行', trans: '起步／變速過渡', shuffle: '吃草慢挪', stand: '站著' }[k] + ' ' + (v.in * 100).toFixed(1) + '%（' + v.n + ' 格）')).join('、')}`, '',
       '**4. 遠看認得出**（近 vs 中 ≥ 90%、近 vs 遠 ≥ 80%；重疊比例＝交集 / 聯集）', '', '| 角度 | 近 vs 中 | 近 vs 遠 |', '|---|---|---|');
     for (const [n, v] of Object.entries(o.sil)) L.push(`| ${n} | ${v.近中} | ${v.近遠} |`);
