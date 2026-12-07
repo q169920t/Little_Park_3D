@@ -1,0 +1,376 @@
+<script>
+/* 小園長：建築（第 1 階段 1-B）— 遊客中心、圍欄、停機坪＋航站小屋＋風向袋、直升機
+   做法照 specs/20261207小園長_1-B建築預覽.html（使用者採用的原型）：
+   - 每件建築的不透明部分合併成 1 個頂點色網格（flatShading），玻璃 1 個半透明網格（夜晚自發光），圍欄鐵網 1 個（程式畫的貼圖＋alphaTest），
+     燈用 InstancedMesh；每件三級細節（近／中／遠），依離鏡頭距離切換，只有近級投影；
+   - 位置只看 seed：用 Dinos.html 的 pickSite 取得入口區，原型座標（圍欄中心＝原點、+z 朝森林）整組旋轉到入口區方向，
+     圍欄中心與三角龍範圍完全重合；每件建築的地板取腳下最高點、基座往下多蓋一截，圍欄每根柱子各自貼地；
+   - 直升機的班次只看遊戲時間：每個整點（07:00～18:00）一趟，共 50 秒＝遊戲 1 小時，所以遊戲暫停時直升機也停；
+   - 距離與面數預算都從 PK.budget.bld 讀；擺放是「島的生成方式」，家人開始玩之後要依 worldVer 凍結。 */
+(() => {
+'use strict';
+const PK = window.PK;
+const { clamp, lerp } = PK.util;
+const V3 = THREE.Vector3;
+const smooth = t => t*t*(3-2*t);
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const col = h => new THREE.Color(h);
+const BB = PK.budget.bld;
+
+/* 原型座標（入口區本地座標，單位公尺）：圍欄中心＝原點，+z 朝森林 */
+const FENCE = { x: 0, z: 0, half: 30 };
+const VC = { x: 0, z: 68 };              // 遊客中心中心點，正面朝圍欄（−z）
+const PAD = new V3(54, 0, 70);           // 停機坪中心
+const HUT = { x: 54, z: 86 };            // 航站小屋
+const SOCK = { x: PAD.x + 12, z: PAD.z + 8 };   // 風向袋桿
+
+/* ================= 幾何工具：頂點色合併網格（一種材質一次畫完） ================= */
+const RJ = mulberry32(77);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V3(), _v = new V3(), _c = new THREE.Color();
+const BOX = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+const CYL = {}; const cylG = (n, open) => CYL[n + (open ? 'o' : '')] = CYL[n + (open ? 'o' : '')] || new THREE.CylinderGeometry(1, 1, 1, n, 1, !!open).toNonIndexed();
+class VB {
+  constructor(){ this.p = []; this.c = []; }
+  add(g, m, color, jit = 0.05){
+    const pos = g.attributes.position; _c.set(color);
+    for (let i = 0; i < pos.count; i += 3){ const j = 1 + (RJ() - 0.5)*2*jit;
+      for (let q = 0; q < 3; q++){ _v.fromBufferAttribute(pos, i + q).applyMatrix4(m); this.p.push(_v.x, _v.y, _v.z); this.c.push(_c.r*j, _c.g*j, _c.b*j); } }
+  }
+  box(x, y, z, sx, sy, sz, color, ry = 0, rx = 0, rz = 0){ _m.compose(_v.set(x, y, z).clone(), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz)); this.add(BOX, _m, color); }
+  cyl(x, y, z, r, h, n, color, open = false){ _m.compose(new V3(x, y, z), _q.identity(), _s.set(r, h, r)); this.add(cylG(n, open), _m, color); }
+  rod(a, b, r, n, color){ const d = b.clone().sub(a), L = d.length(); _q.setFromUnitVectors(new V3(0, 1, 0), d.normalize()); _m.compose(a.clone().add(b).multiplyScalar(0.5), _q, _s.set(r, L, r)); this.add(cylG(n, true), _m, color); }
+  tri(a, b, c, color, jit = 0.04){ const j = 1 + (RJ() - 0.5)*2*jit; _c.set(color); for (const v of [a, b, c]){ this.p.push(v.x, v.y, v.z); this.c.push(_c.r*j, _c.g*j, _c.b*j); } }
+  quad(a, b, c, d, color, two = false){ this.tri(a, b, c, color); this.tri(a, c, d, color); if (two){ this.tri(a, c, b, color); this.tri(a, d, c, color); } }
+  geo(){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.computeVertexNormals(); g.computeBoundingSphere(); return g; }
+  get tris(){ return this.p.length/9; }
+}
+const P3 = (x, y, z) => new V3(x, y, z);
+/* 材質（每種一次繪製；整個遊戲只有一組） */
+const M = {
+  solid: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.88 }),
+  glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide, emissive: 0xffc27a, emissiveIntensity: 0 }),
+  lamp: new THREE.MeshBasicMaterial({ color: 0x777777 }),   // 燈的顏色來自每盞燈自己（圍欄黃、停機坪綠），亮度用 color 調
+};
+// 圍欄鐵網：程式畫的網格貼圖（alphaTest，不用排序）
+const meshTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.strokeStyle = 'rgba(70,82,90,1)'; g.lineWidth = 3;
+  g.beginPath(); for (let i = -64; i < 128; i += 16){ g.moveTo(i, 0); g.lineTo(i + 64, 64); g.moveTo(i + 64, 0); g.lineTo(i, 64); } g.stroke();
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t; })();
+M.mesh = new THREE.MeshStandardMaterial({ map: meshTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.4, color: 0xb8c2c8 });
+const BOXI = new THREE.BoxGeometry(0.42, 0.32, 0.42);
+
+/* 色票 */
+const C = { con: '#cdc7b8', con2: '#b4ae9f', conD: '#8f8a7e', wood: '#9a6640', woodD: '#74492c', met: '#536B79', metD: '#3c4c56', white: '#E3E1D4', glass: '#7f99a6', glassD: '#4d6470',
+  floor: '#d8cbb0', bone: '#e6dcc4', yel: '#D5A33D', blk: '#2b2b2b', pave: '#cfc7b4', green: '#4d7a3e', grass: '#6f8a45', teal: '#65A9A0' };
+
+/* ================= 遊客中心（約 40×25 公尺、兩層；正面玻璃朝圍欄、入口雨遮朝停機坪）。原點在遊客中心的地板高度 ================= */
+function roofY(z){ return 12.3 + 3.2*smooth(clamp((14 - z)/31, 0, 1)); }   // 屋頂往正面（−z）挑高
+function buildVC(L){
+  const o = new VB(), g = new VB(), Lm = new VB();
+  // 基座與台階
+  o.box(0, -0.3, 0, 42, 1.8, 27, C.con2);   // 基座往下多蓋 1.2 公尺，地面不平時不會懸空
+  if (L < 2) for (let s = 0; s < 3; s++){ { const tp = 0.2*(s + 1); o.box(0, (tp - 1.2)/2, -13.9 - (2 - s)*0.45, 12, tp + 1.2, 0.45, C.con); } }
+  // 一樓：兩端牆、後牆、正面玻璃帷幕
+  o.box(-19.5, 3.1, 0, 1, 5, 25, C.con);
+  o.box(19.5, 3.1, -8, 1, 5, 9, C.con); o.box(19.5, 3.1, 8, 1, 5, 9, C.con);
+  o.box(0, 3.1, 12, 38, 5, 1, C.con);
+  g.quad(P3(-19, 0.6, -12.3), P3(19, 0.6, -12.3), P3(19, 5.6, -12.3), P3(-19, 5.6, -12.3), C.glass);
+  g.quad(P3(20.05, 0.6, -3.5), P3(20.05, 0.6, 3.5), P3(20.05, 4.4, 3.5), P3(20.05, 4.4, -3.5), C.glass);   // 入口玻璃門
+  g.quad(P3(-15, 2.2, 12.55), P3(15, 2.2, 12.55), P3(15, 4.2, 12.55), P3(-15, 4.2, 12.55), C.glassD);    // 後窗帶
+  const mStep = [2, 6, 0][L];
+  if (mStep){ for (let x = -19; x <= 19.01; x += mStep) o.box(x, 3.1, -12.35, 0.14, 5, 0.18, C.metD); o.box(0, 3.4, -12.35, 38, 0.14, 0.18, C.metD); }
+  // 二樓樓板（白色帶）
+  o.box(0, 5.9, 0, 40.4, 0.6, 25.4, C.white);
+  // 二樓：往後退出 6 公尺露台；木頭外牆、正面玻璃＋木格柵
+  o.box(-17, 8.45, 2.75, 0.6, 4.5, 18.5, C.wood); o.box(17, 8.45, 2.75, 0.6, 4.5, 18.5, C.wood);
+  o.box(0, 8.45, 12, 34, 4.5, 0.6, C.wood);
+  if (L < 2) g.quad(P3(-17, 6.2, -6.5), P3(17, 6.2, -6.5), P3(17, 10.7, -6.5), P3(-17, 10.7, -6.5), C.glass);
+  else o.quad(P3(-17, 6.2, -6.5), P3(17, 6.2, -6.5), P3(17, 10.7, -6.5), P3(-17, 10.7, -6.5), C.woodD);
+  const lStep = [0.7, 2.2, 0][L];
+  if (lStep) for (let x = -16.6; x <= 16.6; x += lStep) o.box(x, 8.45, -6.85, 0.16, 4.5, 0.3, C.wood);
+  if (L < 2) o.box(0, 10.85, 2.75, 34.6, 0.3, 19.1, C.white);
+  // 露台欄杆
+  if (L === 0){ g.quad(P3(-19.8, 6.2, -12.4), P3(19.8, 6.2, -12.4), P3(19.8, 7.3, -12.4), P3(-19.8, 7.3, -12.4), C.glass); o.box(0, 7.35, -12.4, 39.8, 0.1, 0.12, C.met); }
+  // 高側窗：二樓頂到屋頂之間的玻璃帶（後面、兩側）
+  if (L < 2){
+    g.quad(P3(-17, 10.7, 12.3), P3(17, 10.7, 12.3), P3(17, roofY(12.3) - 0.3, 12.3), P3(-17, roofY(12.3) - 0.3, 12.3), C.glassD);
+    for (const sx of [-17, 17]) g.quad(P3(sx, 10.7, 12.3), P3(sx, 10.7, -6.5), P3(sx, roofY(-6.5) - 0.3, -6.5), P3(sx, roofY(12.3) - 0.3, 12.3), C.glassD);
+  }
+  // 大屋頂：一片往正面挑高的弧形板（上面白、下面木頭）
+  const N = [14, 6, 2][L], z0 = -17, z1 = 14, x0 = -22, x1 = 22, th = 0.6;
+  for (let i = 0; i < N; i++){
+    const za = lerp(z0, z1, i/N), zb = lerp(z0, z1, (i + 1)/N), ya = roofY(za), yb = roofY(zb);
+    o.quad(P3(x0, ya, za), P3(x0, yb, zb), P3(x1, yb, zb), P3(x1, ya, za), C.white);                 // 上面
+    o.quad(P3(x0, ya - th, za), P3(x1, ya - th, za), P3(x1, yb - th, zb), P3(x0, yb - th, zb), C.wood);   // 下面
+    o.quad(P3(x0, ya - th, za), P3(x0, yb - th, zb), P3(x0, yb, zb), P3(x0, ya, za), C.white);        // 兩側
+    o.quad(P3(x1, ya, za), P3(x1, yb, zb), P3(x1, yb - th, zb), P3(x1, ya - th, za), C.white);
+  }
+  o.quad(P3(x0, roofY(z0) - th, z0), P3(x0, roofY(z0), z0), P3(x1, roofY(z0), z0), P3(x1, roofY(z0) - th, z0), C.white);
+  o.quad(P3(x0, roofY(z1), z1), P3(x0, roofY(z1) - th, z1), P3(x1, roofY(z1) - th, z1), P3(x1, roofY(z1), z1), C.white);
+  // 正面撐屋頂的 V 形鋼柱
+  if (L < 2) for (const x of [-15, -5, 5, 15]){ const b = P3(x, 0.6, -14.2); for (const dx of [-2, 2]) o.rod(b, P3(x + dx, roofY(-15.8) - th, -15.8), 0.22, L ? 4 : 7, C.met); }
+  // 入口雨遮（朝停機坪）
+  o.box(25, 4.6, 0, 10, 0.35, 8, C.white);
+  if (L < 2) for (const z of [-3.5, 3.5]) o.cyl(29.3, 2.6, z, 0.18, 4, L ? 5 : 8, C.met);
+  // 室內：地板、櫃台、柱子、一副原創的長頸龍骨架（隔著玻璃看得到）
+  if (L === 0){
+    o.box(0, 0.62, -3, 37, 0.04, 17, C.floor);
+    o.box(8, 1.15, 4, 7, 1.1, 1.4, C.woodD);
+    for (const x of [-10, 0, 10]) o.cyl(x, 3.1, 6, 0.35, 5, 8, C.white);
+    const sk = new V3(-7, 0.6, -4), bones = [];
+    for (let i = 0; i <= 26; i++){ const t = i/26, x = lerp(-4.8, 5.5, t), y = 2.2 + (t > 0.55 ? Math.pow((t - 0.55)/0.45, 1.6)*2.2 : 0) - (t < 0.3 ? (0.3 - t)*2.4 : 0);
+      bones.push(P3(sk.x + x, sk.y + y, sk.z)); o.box(sk.x + x, sk.y + y, sk.z, 0.34, 0.3, 0.3, C.bone); }
+    o.box(sk.x + 5.9, sk.y + 4.5, sk.z, 0.8, 0.38, 0.4, C.bone);
+    for (const [lx, lz] of [[-1.2, 0.6], [-1.2, -0.6], [1.6, 0.6], [1.6, -0.6]]) o.rod(P3(sk.x + lx, sk.y + 2.1, sk.z + lz*0.6), P3(sk.x + lx + 0.2, sk.y, sk.z + lz), 0.12, 4, C.bone);
+    for (let i = 0; i < 6; i++){ const x = -0.6 + i*0.5; o.rod(P3(sk.x + x, sk.y + 2.2, sk.z), P3(sk.x + x, sk.y + 1.3, sk.z + 0.75), 0.05, 3, C.bone); o.rod(P3(sk.x + x, sk.y + 2.2, sk.z), P3(sk.x + x, sk.y + 1.3, sk.z - 0.75), 0.05, 3, C.bone); }
+    // 門口的花台與長椅
+    for (const x of [-12, 12]){ o.box(x, 0, -15.2, 5, 2.4, 1.4, C.con); o.box(x, 1.4, -15.2, 4.6, 0.5, 1.1, C.green); }
+    for (const x of [-6, 6]){ o.box(x, 1.05, -15.6, 2.4, 0.12, 0.6, C.wood); o.box(x, 0.5, -15.6, 2.0, 1.0, 0.4, C.metD); }
+  }
+  return { o: o.geo(), g: g.geo(), tris: o.tris + g.tris };
+}
+
+/* ================= 圍欄（60×60 公尺：混凝土柱＋鋼梁＋鐵網，大門朝遊客中心，柱頂警示燈） ================= */
+/* ================= 圍欄（60×60 公尺：混凝土柱＋鋼梁＋鐵網，大門朝遊客中心，柱頂警示燈）。每根柱子各自貼地：gy(x,z)＝那裡的地面高度 ================= */
+function buildFence(L, gy){
+  const o = new VB(), nm = new VB(), lamps = [], H = FENCE.half, step = [5, 10, 30][L];
+  const pts = [];
+  const side = (ax, az, bx, bz, gate) => { const len = Math.hypot(bx - ax, bz - az), n = Math.round(len/step);
+    for (let i = 0; i <= n; i++){ const t = i/n, x = lerp(ax, bx, t), z = lerp(az, bz, t); if (gate && Math.abs(x) < 6) continue; pts.push([x, z]); } };
+  side(-H, -H, H, -H); side(H, -H, H, H); side(H, H, -H, H, true); side(-H, H, -H, -H);
+  const uniq = []; for (const p of pts) if (!uniq.some(q => Math.abs(q[0] - p[0]) < 0.1 && Math.abs(q[1] - p[1]) < 0.1)) uniq.push(p);
+  for (const [x, z] of uniq){ const g = gy(x, z); o.box(x, g + 2.6, z, 0.7, 6.4, 0.7, C.con); if (L < 2) lamps.push([x, g + 5.96, z]); }   // 柱子往下多埋 0.6 公尺
+  // 每一段：鋼梁＋鐵網
+  const seg = (ax, az, bx, bz) => { const len = Math.hypot(bx - ax, bz - az), ry = Math.atan2(bz - az, bx - ax);
+    const cx = (ax + bx)/2, cz = (az + bz)/2, ga = gy(ax, az), gb = gy(bx, bz), gm = (ga + gb)/2;
+    if (L === 0){ o.box(cx, gm + 1.6, cz, len, 0.35, 0.2, C.met, -ry); o.box(cx, gm + 4.6, cz, len, 0.35, 0.2, C.met, -ry); }
+    const u = len/3;   // 鐵網貼圖每 3 公尺重複
+    nm.quad(P3(ax, ga + 0.3, az), P3(bx, gb + 0.3, bz), P3(bx, gb + 5.6, bz), P3(ax, ga + 5.6, az), '#ffffff'); nm.uv = nm.uv || []; nm.uv.push(0, 0, u, 0, u, 1.8, 0, 0, u, 1.8, 0, 1.8);
+  };
+  // 依邊連線（大門兩側斷開）
+  const edges = [[-H, -H, H, -H], [H, -H, H, H], [H, H, 6.5, H], [-6.5, H, -H, H], [-H, H, -H, -H]];
+  for (const [ax, az, bx, bz] of edges){ const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len/step));
+    if (L === 1) o.box((ax + bx)/2, (gy(ax, az) + gy(bx, bz))/2 + 5.4, (az + bz)/2, len, 0.35, 0.25, C.met, -Math.atan2(bz - az, bx - ax));   // 中級：每邊一根整條鋼梁
+    for (let i = 0; i < n; i++){ const t0 = i/n, t1 = (i + 1)/n; seg(lerp(ax, bx, t0), lerp(az, bz, t0), lerp(ax, bx, t1), lerp(az, bz, t1)); } }
+  // 大門：兩座門塔、橫梁（黃黑警示條）、兩扇鋼門（門塔與鋼門整組用大門中央的地面高度）
+  const g0 = gy(0, H);
+  o.box(-6.6, g0 + 3.4, H, 2.4, 9.2, 2.4, C.con); o.box(6.6, g0 + 3.4, H, 2.4, 9.2, 2.4, C.con);
+  o.box(0, g0 + 8.6, H, 15.6, 1.2, 2.2, C.con2);
+  if (L === 0) for (let i = 0; i < 10; i++) o.box(-6.75 + i*1.5, g0 + 8.6, H - 1.12, 1.5, 0.5, 0.06, i % 2 ? C.blk : C.yel);
+  for (const s of [-1, 1]){ const cx = s*2.75;
+    if (L < 2){ o.box(cx, g0 + 0.45, H, 5.3, 0.3, 0.25, C.metD); o.box(cx, g0 + 6.2, H, 5.3, 0.3, 0.25, C.metD); o.box(cx - s*2.55, g0 + 3.3, H, 0.3, 5.9, 0.25, C.metD); o.box(cx + s*2.55, g0 + 3.3, H, 0.3, 5.9, 0.25, C.metD);
+      if (L === 0) o.box(cx, g0 + 3.3, H, 0.22, 6.6, 0.2, C.metD, 0, 0, s*0.72); }
+    nm.quad(P3(cx - 2.6, g0 + 0.6, H), P3(cx + 2.6, g0 + 0.6, H), P3(cx + 2.6, g0 + 6.05, H), P3(cx - 2.6, g0 + 6.05, H), '#ffffff'); nm.uv = nm.uv || []; nm.uv.push(0, 0, 1.7, 0, 1.7, 1.8, 0, 0, 1.7, 1.8, 0, 1.8);
+  }
+  if (L < 2) for (const x of [-6.6, 6.6]) lamps.push([x, g0 + 8.35, H]);
+  const ng = nm.geo(); ng.setAttribute('uv', new THREE.Float32BufferAttribute(nm.uv, 2));
+  return { o: o.geo(), n: ng, lamps, tris: o.tris + nm.tris + lamps.length*12 };
+}
+
+/* ================= 停機坪＋航站小屋＋風向袋桿＋走道。Y.p＝停機坪地板高度、Y.h＝小屋地板高度、Y.s＝風向袋桿腳下地面；走道每 2 公尺一段貼著地面 ================= */
+function buildPad(L, Y, gy){
+  const o = new VB(), g = new VB(), lamps = [], n = [32, 16, 8][L], yp = Y.p, yh = Y.h;
+  o.cyl(PAD.x, yp - 0.35, PAD.z, 9.5, 1.7, n, C.con2);   // 往下多蓋 1.2 公尺
+  if (L < 2){
+    const ring = new THREE.RingGeometry(7.2, 7.8, n, 1).rotateX(-Math.PI/2).toNonIndexed();
+    _m.makeTranslation(PAD.x, yp + 0.52, PAD.z); o.add(ring, _m, C.yel, 0);
+    o.box(PAD.x - 1.6, yp + 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x + 1.6, yp + 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x, yp + 0.52, PAD.z, 2.6, 0.02, 0.7, C.white);
+    for (let i = 0; i < 8; i++){ const a = i/8*Math.PI*2; lamps.push([PAD.x + Math.cos(a)*9.2, yp + 0.62, PAD.z + Math.sin(a)*9.2]); }
+  }
+  // 小屋：8×5 公尺，一面大玻璃朝停機坪，平屋頂出挑
+  o.box(HUT.x, yh - 0.5, HUT.z, 9, 1.8, 6, C.con2);
+  o.box(HUT.x, yh + 1.9, HUT.z + 2.3, 8, 3, 0.4, C.con); o.box(HUT.x - 3.8, yh + 1.9, HUT.z, 0.4, 3, 5, C.wood); o.box(HUT.x + 3.8, yh + 1.9, HUT.z, 0.4, 3, 5, C.wood);
+  if (L < 2) g.quad(P3(HUT.x - 3.6, yh + 0.4, HUT.z - 2.3), P3(HUT.x + 3.6, yh + 0.4, HUT.z - 2.3), P3(HUT.x + 3.6, yh + 3.4, HUT.z - 2.3), P3(HUT.x - 3.6, yh + 3.4, HUT.z - 2.3), C.glass);
+  else o.box(HUT.x, yh + 1.9, HUT.z - 2.3, 7.2, 3, 0.2, C.glassD);
+  o.box(HUT.x, yh + 3.55, HUT.z - 0.4, 10, 0.3, 7.2, C.white);
+  // 風向袋的桿子（袋子另外做，會轉）
+  if (L < 2) o.cyl(SOCK.x, Y.s + 2.95, SOCK.z, 0.08, 6.9, 5, C.white);
+  // 走道（地面上的鋪面，貼著地面每 2 公尺一段）
+  const walk = (ax, az, bx, bz, w) => {
+    const len = Math.hypot(bx - ax, bz - az), k = Math.max(1, Math.ceil(len/2)), dx = (bx - ax)/len, dz = (bz - az)/len, nx = -dz*w/2, nz = dx*w/2;
+    for (let i = 0; i < k; i++){ const x0 = lerp(ax, bx, i/k), z0 = lerp(az, bz, i/k), x1 = lerp(ax, bx, (i + 1)/k), z1 = lerp(az, bz, (i + 1)/k);
+      const q = (x, z) => P3(x, gy(x, z) + 0.1, z);
+      o.quad(q(x0 + nx, z0 + nz), q(x0 - nx, z0 - nz), q(x1 - nx, z1 - nz), q(x1 + nx, z1 + nz), C.pave); }
+  };
+  walk(PAD.x - 9.5, PAD.z, VC.x + 22, VC.z, 4);        // 停機坪 → 遊客中心側門
+  walk(VC.x, VC.z - 15.4, FENCE.x, FENCE.half + 1.2, 5);   // 遊客中心正面 → 圍欄大門
+  walk(HUT.x, HUT.z - 3, PAD.x, PAD.z + 9.5, 3);       // 小屋 → 停機坪
+  return { o: o.geo(), g: g.geo(), lamps, tris: o.tris + g.tris + lamps.length*12 };
+}
+function loftH(B, secs, sides, colFn){
+  const rings = [];
+  for (const [z, w, h, yo] of secs){ const r = []; for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; r.push([P3(Math.cos(a)*w, yo + Math.sin(a)*h, z), Math.sin(a), z]); } rings.push(r); }
+  for (let k = 0; k < rings.length - 1; k++) for (let j = 0; j < sides; j++){ const j1 = (j + 1) % sides, a = rings[k][j], b = rings[k][j1], c2 = rings[k+1][j1], d = rings[k+1][j];
+    const cc = colFn((a[1] + b[1])/2, (a[2] + d[2])/2); B.tri(a[0], d[0], c2[0], cc); B.tri(a[0], c2[0], b[0], cc); }
+  for (const [k, sg] of [[0, -1], [rings.length - 1, 1]]){ const r = rings[k], ctr = r.reduce((s, x) => s.add(x[0]), new V3()).multiplyScalar(1/sides);
+    for (let j = 0; j < sides; j++){ const j1 = (j + 1) % sides; const cc = colFn(r[j][1], r[j][2]); if (sg < 0) B.tri(ctr, r[j1][0], r[j][0], cc); else B.tri(ctr, r[j][0], r[j1][0], cc); } }
+}
+function buildHeli(L){
+  const b = new VB(), rot = new VB(), tr = new VB(), sides = [10, 6, 4][L];
+  const bodyCol = (sa, z) => { if (z > 0.7 && sa > -0.1) return '#1f2c35'; if (Math.abs(sa + 0.12) < 0.16) return C.teal; if (sa < -0.55) return C.met; return C.white; };
+  const secs = [[-2.3, 0.85, 0.9, 1.75], [-1.3, 1.05, 1.1, 1.8], [-0.1, 1.1, 1.15, 1.82], [1.1, 1.0, 1.0, 1.75], [1.9, 0.78, 0.78, 1.6], [2.55, 0.32, 0.36, 1.42]];
+  loftH(b, L === 2 ? [secs[0], secs[2], secs[5]] : L === 1 ? [secs[0], secs[2], secs[4], secs[5]] : secs, sides, bodyCol);
+  loftH(b, [[-7.4, 0.16, 0.18, 2.35], [-4.5, 0.3, 0.32, 2.1], [-2.0, 0.5, 0.5, 1.95]], Math.max(4, sides - 4), (sa) => sa < -0.4 ? C.met : C.white);
+  b.box(0, 3.0, -7.25, 0.12, 1.5, 1.0, C.white, 0, -0.3);                    // 垂直尾翼
+  if (L < 2) b.box(0, 2.3, -6.6, 2.2, 0.08, 0.5, C.white);                   // 水平尾翼
+  if (L < 2){ b.box(0, 2.95, -0.5, 1.25, 0.55, 2.6, C.white); b.cyl(0, 3.35, -0.2, 0.14, 0.5, 6, C.metD); }
+  // 起落架（滑橇）
+  if (L < 2) for (const s of [-1, 1]){ b.rod(P3(s*1.15, 0.08, -1.9), P3(s*1.15, 0.08, 1.7), 0.07, L ? 4 : 6, C.metD); if (L === 0) b.rod(P3(s*1.15, 0.08, 1.7), P3(s*1.15, 0.35, 2.15), 0.07, 6, C.metD);
+    if (L < 2) for (const z of [-1.1, 1.0]) b.rod(P3(s*1.15, 0.08, z), P3(s*0.7, 0.9, z), 0.05, L ? 3 : 5, C.metD); }
+  // 主旋翼（另外一個網格，會轉）：4 片槳葉
+  if (L < 2){ rot.cyl(0, 0, 0, 0.28, 0.25, 6, C.metD); for (let k = 0; k < 4; k++){ const a = k*Math.PI/2; rot.box(Math.cos(a)*2.85, 0.05, Math.sin(a)*2.85, 5.4, 0.05, 0.32, C.metD, -a); } }
+  else rot.box(0, 0, 0, 10.8, 0.05, 0.3, C.metD);
+  // 尾旋翼
+  if (L < 2) for (let k = 0; k < 2; k++) tr.box(0, Math.cos(k*Math.PI/2)*0.45, Math.sin(k*Math.PI/2)*0.45, 0.04, k ? 0.16 : 0.95, k ? 0.95 : 0.16, C.metD);
+  return { b: b.geo(), r: rot.geo(), t: tr.geo(), tris: b.tris + rot.tris + tr.tris };
+}
+
+/* ================= 直升機的班次與航線（原型的 PHASES：進場 14、下降 6、停機 12、起飛 5、離場 13 秒，共 50 秒＝遊戲 1 小時） ================= */
+const PHASES = [['進場', 14], ['下降', 6], ['停機', 12], ['起飛', 5], ['離場', 13]];
+const SECS_PER_MIN = 1 / 1.2;   // 遊戲 1 分鐘＝真實 1/1.2 秒（Game.html 的 MIN_PER_SEC）
+// 每個遊戲整點（07:00～18:00）一趟；回傳這一趟已經飛了幾秒，沒有班次回傳 -1。班次只看遊戲時間，所以遊戲暫停時直升機也停
+function flightAt(minute){
+  const h = Math.floor(minute/60); if (h < 7 || h > 18) return -1;
+  const t = (minute - h*60)*SECS_PER_MIN; return t < 50 ? t : -1;
+}
+const bez = (a, b, c, d, t, out) => { const u = 1 - t; return out.set(0, 0, 0).addScaledVector(a, u*u*u).addScaledVector(b, 3*u*u*t).addScaledVector(c, 3*u*t*t).addScaledVector(d, t*t*t); };
+const HOVER = 14, FAR = 330;
+
+/* ================= 整體 ================= */
+function build(W, opt){
+  let eco = !!(opt && opt.eco); const touch = !!(opt && opt.touch);
+  const S = PK.dinos.pickSite(W), A = S.area, th = A.yaw, cs = Math.cos(th), sn = Math.sin(th);
+  const toW = (lx, lz) => [A.x + lx*cs + lz*sn, A.z - lx*sn + lz*cs];
+  const toL = (x, z) => { const dx = x - A.x, dz = z - A.z; return [dx*cs - dz*sn, dx*sn + dz*cs]; };
+  const gy = (lx, lz) => { const p = toW(lx, lz); return W.hAt(p[0], p[1]); };
+  const over = (x0, x1, z0, z1) => { let mx = -1e9, mn = 1e9; for (let z = z0; z <= z1 + 0.01; z += 1.5) for (let x = x0; x <= x1 + 0.01; x += 1.5){ const h = gy(x, z); mx = Math.max(mx, h); mn = Math.min(mn, h); } return [mx, mn]; };
+  // 每件建築的地板高度＝腳下最高點（基座往下多蓋 1.2 公尺）
+  const fl = { vc: over(-21, 21, 52, 82), pad: over(PAD.x - 9.5, PAD.x + 9.5, PAD.z - 9.5, PAD.z + 9.5), hut: over(HUT.x - 4.5, HUT.x + 4.5, HUT.z - 3, HUT.z + 3) };
+  const Y = { vc: fl.vc[0], p: fl.pad[0], h: fl.hut[0], s: gy(SOCK.x, SOCK.z) };
+  const group = new THREE.Group(); group.userData.cat = 'building'; group.position.set(A.x, 0, A.z); group.rotation.y = th;
+  const stats = { tris: {}, calls: 0 };
+
+  /* ---------- 三級細節：每件建築一個物件，三級各一組網格，依距離只顯示一級 ---------- */
+  const objs = [];
+  function addObj(key, name, build, at, center){
+    const grp = new THREE.Group(); grp.position.set(at[0], at[1], at[2]); group.add(grp);
+    const levels = [0, 1, 2].map(L => { const r = build(L), lg = new THREE.Group();
+      if (r.o){ const m = new THREE.Mesh(r.o, M.solid); m.castShadow = L === 0; m.receiveShadow = true; lg.add(m); }
+      if (r.g && r.g.attributes.position.count) lg.add(new THREE.Mesh(r.g, M.glass));
+      if (r.n){ const m = new THREE.Mesh(r.n, M.mesh); m.castShadow = L === 0; lg.add(m); }
+      if (r.lamps && r.lamps.length){ const im = new THREE.InstancedMesh(BOXI, M.lamp, r.lamps.length); const c = col(key === 'pad' ? 0x9bf5a5 : 0xffc14d);
+        r.lamps.forEach(([x, y, z], i) => { _m.makeTranslation(x, y, z); im.setMatrixAt(i, _m); im.setColorAt(i, c); }); im.castShadow = false; lg.add(im); }
+      lg.visible = L === 0; grp.add(lg); return { g: lg, tris: r.tris };
+    });
+    levels.forEach((lv, i) => { if (lv.tris > BB.unit[key][i]) console.warn('[建築]', name, ['近', '中', '遠'][i], '級面數超過預算', lv.tris, '>', BB.unit[key][i]); });
+    stats.tris[key] = levels.map(l => Math.round(l.tris));
+    const w = toW(center[0], center[2]), o = { key, name, grp, levels, cw: new V3(w[0], center[1], w[1]), lod: 0 }; objs.push(o); return o;
+  }
+  addObj('vc', '遊客中心', L => buildVC(L), [VC.x, Y.vc, VC.z], [VC.x, Y.vc + 8, VC.z]);
+  addObj('fence', '圍欄', L => buildFence(L, gy), [0, 0, 0], [FENCE.x, Y.p + 3, FENCE.z]);
+  addObj('pad', '停機坪＋小屋', L => buildPad(L, Y, gy), [0, 0, 0], [PAD.x, Y.p + 2, PAD.z + 6]);
+
+  // 風向袋：跟著風轉
+  const sock = (() => { const g = new THREE.ConeGeometry(0.45, 2.4, 8, 1, true); g.rotateZ(Math.PI/2); g.translate(-1.2, 0, 0);
+    const c = [], p = g.attributes.position; for (let i = 0; i < p.count; i++){ const band = Math.floor((-p.getX(i))/0.6) % 2; const cc = col(band ? 0xffffff : 0xe2622f); c.push(cc.r, cc.g, cc.b); }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.9 })); m.position.set(SOCK.x, Y.s + 6.2, SOCK.z); group.add(m); return m; })();
+
+  /* ---------- 直升機（本地座標，跟著整組旋轉；原創塗裝） ---------- */
+  const heliLv = [0, 1, 2].map(L => buildHeli(L));
+  heliLv.forEach((r, i) => { stats.tris.heli = heliLv.map(h => Math.round(h.tris)); if (r.tris > BB.unit.heli[i]) console.warn('[建築] 直升機', ['近', '中', '遠'][i], '級面數超過預算', r.tris, '>', BB.unit.heli[i]); });
+  const heli = new THREE.Group(); heli.userData.cat = 'people'; heli.visible = false; group.add(heli);
+  const heliParts = heliLv.map((r, L) => { const g = new THREE.Group(), body = new THREE.Mesh(r.b, M.solid), rot = new THREE.Mesh(r.r, M.solid), tr = new THREE.Mesh(r.t, M.solid);
+    body.castShadow = rot.castShadow = L === 0; rot.position.set(0, 3.62, -0.2); tr.position.set(0.28, 2.62, -7.3); g.add(body, rot, tr); g.visible = L === 0; heli.add(g); return { g, rot, tr }; });
+  const blur = new THREE.Mesh(new THREE.CircleGeometry(5.6, 32).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial({ color: 0x3a4248, transparent: true, opacity: 0, depthWrite: false }));
+  blur.position.set(0, 3.66, -0.2); heli.add(blur);
+
+  // 航線：從背離森林的一側進場、往側邊離場（原型）；航線離地至少 8～30 公尺，不夠就整條抬高
+  const padTop = Y.p + 0.45;   // 滑橇落在停機坪面上
+  const dirIn = new V3(-0.55, 0, -0.84).normalize(), dirOut = new V3(0.93, 0, 0.37).normalize();
+  const PADL = new V3(PAD.x, 0, PAD.z);
+  const pathIn = [PADL.clone().addScaledVector(dirIn, FAR).setY(95), PADL.clone().addScaledVector(dirIn, 130).setY(48), PADL.clone().addScaledVector(dirIn, 32).setY(HOVER + 4), PADL.clone().setY(HOVER)];
+  const pathOut = [PADL.clone().setY(12), PADL.clone().addScaledVector(dirOut, 30).setY(22), PADL.clone().addScaledVector(dirOut, 140).setY(60), PADL.clone().addScaledVector(dirOut, FAR).setY(110)];
+  const tmp = new V3();
+  let lift = 0;
+  for (const P of [pathIn, pathOut]) for (let i = 0; i <= 60; i++){ bez(P[0], P[1], P[2], P[3], i/60, tmp); lift = Math.max(lift, gy(tmp.x, tmp.z) + 8 + 22*clamp(Math.hypot(tmp.x - PAD.x, tmp.z - PAD.z)/100, 0, 1) - (padTop + tmp.y)); }   // 離停機坪越遠，要求的離地越高（8～30 公尺）
+  lift = Math.max(0, lift);
+  pathIn[0].y += lift; pathIn[1].y += lift; pathIn[2].y += lift*0.4; pathOut[3].y += lift; pathOut[2].y += lift; pathOut[1].y += lift*0.4;
+  const padYaw = Math.atan2(-dirIn.x, -dirIn.z);
+  const hp = new V3(), hp2 = new V3(), hq = new V3();
+  let rpm = 0, rotA = 0, trA = 0, fn = 0, hLod = 2, flying = false, phase = '';
+  const dw = PK.downwash.value;
+  function fly(dt, minute){
+    const ft = flightAt(minute);
+    if (ft < 0){ heli.visible = false; flying = false; rpm = 0; dw.z = 0; phase = ''; return; }
+    let t = ft, ph = 0; while (ph < PHASES.length - 1 && t > PHASES[ph][1]){ t -= PHASES[ph][1]; ph++; }
+    const u = clamp(t/PHASES[ph][1], 0, 1); phase = PHASES[ph][0]; flying = true; heli.visible = true;
+    let yaw = padYaw, pitch = 0, rT = 1;
+    if (ph === 0){ const e = 1 - Math.pow(1 - u, 2.2); bez(pathIn[0], pathIn[1], pathIn[2], pathIn[3], e, hp); bez(pathIn[0], pathIn[1], pathIn[2], pathIn[3], Math.min(1, e + 0.02), hp2); hq.copy(hp2).sub(hp); yaw = hq.lengthSq() > 1e-6 ? Math.atan2(hq.x, hq.z) : padYaw;
+      pitch = lerp(0.12, -0.2, smooth(clamp((u - 0.55)/0.45, 0, 1))); yaw = lerp(yaw, padYaw, smooth(clamp((u - 0.8)/0.2, 0, 1))); }
+    else if (ph === 1){ hp.copy(PADL).setY(HOVER*(1 - smooth(u))); pitch = -0.2*(1 - smooth(Math.min(1, u*2))); }
+    else if (ph === 2){ hp.copy(PADL).setY(0); rT = u < 0.7 ? lerp(1, 0.45, smooth(Math.min(1, u/0.3))) : lerp(0.45, 1, smooth((u - 0.7)/0.3)); }
+    else if (ph === 3){ hp.copy(PADL).setY(12*smooth(u)); pitch = 0.05*u; rT = 1; }
+    else { const e = Math.pow(u, 1.6); bez(pathOut[0], pathOut[1], pathOut[2], pathOut[3], e, hp); bez(pathOut[0], pathOut[1], pathOut[2], pathOut[3], Math.min(1, e + 0.02), hp2); hq.copy(hp2).sub(hp); const yo = Math.atan2(hq.x, hq.z);
+      yaw = lerp(padYaw, yo, smooth(Math.min(1, u*2.5))); pitch = 0.14*smooth(Math.min(1, u*3)); }
+    if (ph === 2 && u < 0.05) rT = 1;
+    rpm += (rT - rpm)*Math.min(1, dt*1.2);
+    heli.position.set(hp.x, padTop + hp.y, hp.z); heli.rotation.set(0, 0, 0); heli.rotateY(yaw); heli.rotateX(pitch);
+    rotA += dt*Math.PI*2*rpm*2.2; trA += dt*Math.PI*2*rpm*5;
+    for (const p of heliParts){ p.rot.rotation.y = rotA; p.tr.rotation.x = trA; }
+    blur.material.opacity = 0.22*smooth(clamp((rpm - 0.5)/0.4, 0, 1));
+    const w = toW(hp.x, hp.z);
+    dw.set(w[0], w[1], rpm*clamp(1 - hp.y/24, 0, 1), 20);   // 下洗氣流：世界座標（草的著色器用），強度隨高度減弱
+  }
+
+  /* ---------- 植物與恐龍要讓位 ---------- */
+  const segD = (px, pz, ax, az, bx, bz) => { const dx = bx - ax, dz = bz - az, k = clamp(((px - ax)*dx + (pz - az)*dz)/(dx*dx + dz*dz), 0, 1); return Math.hypot(px - ax - dx*k, pz - az - dz*k); };
+  // 只看位置：這裡有建築、停機坪、走道、圍欄柱嗎？（外圈多留約 1.5 公尺）
+  function inside(x, z){
+    const dx = x - A.x, dz = z - A.z; if (dx*dx + dz*dz > 22500) return false;
+    const [lx, lz] = toL(x, z);
+    if (lx > -24.5 && lx < 32.5 && lz > 49 && lz < 84.5) return true;                       // 遊客中心＋雨遮＋台階
+    if (Math.hypot(lx - PAD.x, lz - PAD.z) < 11.5) return true;                              // 停機坪
+    if (lx > 46.5 && lx < 61.5 && lz > 80 && lz < 91.5) return true;                          // 航站小屋
+    if (Math.hypot(lx - SOCK.x, lz - SOCK.z) < 1.6) return true;                              // 風向袋桿
+    if (segD(lx, lz, PAD.x - 9.5, PAD.z, VC.x + 22, VC.z) < 3.5) return true;                  // 走道
+    if (segD(lx, lz, VC.x, VC.z - 15.4, 0, FENCE.half + 1.2) < 4) return true;
+    if (segD(lx, lz, HUT.x, HUT.z - 3, PAD.x, PAD.z + 9.5) < 3) return true;
+    const m = Math.max(Math.abs(lx), Math.abs(lz)); if (m > 28.6 && m < 31.4 && Math.abs(lx) < 31.4 && Math.abs(lz) < 31.4) return true;   // 圍欄柱一圈（含大門）
+    return false;
+  }
+  // 恐龍的障礙物（世界座標的圓）：遊客中心一排、雨遮、停機坪、小屋
+  const obs = [];
+  for (const [lx, lz, r] of [[-18, 67, 13], [-9, 67, 13], [0, 67, 13], [9, 67, 13], [18, 67, 13], [26, 68, 7], [PAD.x, PAD.z, 11.5], [HUT.x, HUT.z, 6.5]]){ const w = toW(lx, lz); obs.push({ x: w[0], z: w[1], r }); }
+
+  /* ---------- 每格畫面 ---------- */
+  // minute：畫面上的時間（分鐘）；night：0 白天～1 夜晚；time：用來讓燈閃的秒數。回傳 true＝近處直升機在動，影子要重畫
+  function update(camera, dt, minute, night, time){
+    const D = BB.lod[eco ? 'eco' : 'hi'], cp = camera.position;
+    M.glass.emissiveIntensity = night*0.9;
+    M.lamp.color.setScalar(lerp(0.55, Math.sin(time*Math.PI*2) > 0 ? 1.6 : 0.25, night));
+    fly(dt, minute);
+    const sw = sock.rotation;
+    sw.y = 0.8 + 0.25*Math.sin(time*0.7);
+    if (dw.z > 0.05){   // 直升機的氣流：風向袋被吹偏（dw 是世界座標，換回本地）
+      const [hx, hz] = toL(dw.x, dw.y); sw.y += (Math.atan2(sock.position.x - hx, sock.position.z - hz) - 0.8)*dw.z; }
+    for (const o of objs){ const d = cp.distanceTo(o.cw), th2 = D.bld, l = d < th2[0] ? 0 : d < th2[1] ? 1 : 2; if (l !== o.lod){ o.levels.forEach((lv, i) => { lv.g.visible = i === l; }); o.lod = l; } }
+    let sh = false;
+    if (heli.visible){ const w = toW(hp.x, hp.z); hq.set(w[0], heli.position.y, w[1]); const d = cp.distanceTo(hq), l = d < D.heli[0] ? 0 : d < D.heli[1] ? 1 : 2;
+      if (l !== hLod){ heliParts.forEach((p, i) => { p.g.visible = i === l; }); hLod = l; } blur.visible = l < 2;
+      if (l === 0 && rpm > 0.05 && (++fn % (touch ? 2 : 1)) === 0) sh = true; }
+    return sh;
+  }
+  // 要檢查的資料：每件建築腳下是不是建築平原（zone＝5）、地面高低差（量測工具與測試網址主控台用）
+  function check(){
+    const bad = {}, rng = {};
+    const rect = (nm, x0, x1, z0, z1) => { let b = 0, n = 0, mx = -1e9, mn = 1e9; for (let z = z0; z <= z1 + 0.01; z += 2.5) for (let x = x0; x <= x1 + 0.01; x += 2.5){ const p = toW(x, z); if (W.zone(p[0], p[1]) !== 5) b++; const h = gy(x, z); mx = Math.max(mx, h); mn = Math.min(mn, h); n++; } bad[nm] = b; rng[nm] = +(mx - mn).toFixed(2); };
+    rect('圍欄', -31, 31, -31, 31); rect('遊客中心', -23, 31, 50, 84); rect('停機坪', PAD.x - 11, PAD.x + 11, PAD.z - 11, PAD.z + 11); rect('小屋', 48, 60, 81, 91); rect('走道', 0, 54, 31, 84);
+    return { bad, rng, lift: Math.round(lift), floors: { vc: +Y.vc.toFixed(2), pad: +Y.p.toFixed(2), hut: +Y.h.toFixed(2) } };
+  }
+  const focus = k => { const q = k === 'pad' ? [PAD.x, PAD.z + 6, 55] : k === 'fence' ? [0, 0, 70] : k === 'entry' ? [20, 45, 110] : [VC.x, VC.z, 70], w = toW(q[0], q[1]); return { x: w[0], z: w[1], dist: q[2] }; };
+  function dispose(){ group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  return { group, inside, obs, update, check, focus, dispose, setEco: v => { eco = !!v; }, stats, site: S, toW, toL, get heli(){ return { visible: heli.visible, rpm, phase, lod: hLod }; }, flightAt };
+}
+PK.buildings = { build, flightAt, PHASES };
+})();
+</script>

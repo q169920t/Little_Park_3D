@@ -272,8 +272,13 @@ function pickSite(W){
   let er = 0; for (let r = 100; r <= 260; r += 4) if (W.forest(p.x + ux * r, p.z + uz * r) > 0.35){ er = r; break; }
   if (!er) er = 170;
   const E = { x: p.x + ux * (er - 14), z: p.z + uz * (er - 14) };   // 腕龍活動中心：林緣外側
-  return { plain: { x: p.x, z: p.z, r0: p.r0 }, u: { x: ux, z: uz }, area: { x: p.x - ux * 28, z: p.z - uz * 28, half: 30 }, build: { x: p.x + ux * 36, z: p.z + uz * 36 }, edge: E };
+  return { plain: { x: p.x, z: p.z, r0: p.r0 }, u: { x: ux, z: uz }, area: { x: p.x - ux * 28, z: p.z - uz * 28, half: 30, yaw: Math.atan2(ux, uz) }, build: { x: p.x + ux * 36, z: p.z + uz * 36 }, edge: E };
 }
+
+/* 三角龍範圍（圍欄）是依入口區方向轉過的正方形（area.yaw）：下面兩個換算本地座標（圍欄中心＝原點、+z 朝森林）和世界座標 */
+const aLoc = (A, x, z) => { const c = Math.cos(A.yaw), s = Math.sin(A.yaw), dx = x - A.x, dz = z - A.z; return [dx*c - dz*s, dx*s + dz*c]; };
+const aWld = (A, lx, lz) => { const c = Math.cos(A.yaw), s = Math.sin(A.yaw); return [A.x + lx*c + lz*s, A.z - lx*s + lz*c]; };
+const PEN = 12;   // 三角龍身體中心離圍欄至少這麼遠（頭伸出去也碰不到柱子與鐵網；用 tools/ 的模擬確認）
 
 /* ---------- 一隻恐龍 ---------- */
 class Dino {
@@ -306,7 +311,7 @@ class Dino {
       const A = D.site.area, herd = D.dinos.filter(d => d.sp.key === 'tri'), hx = herd.reduce((a, d) => a + d.x, 0)/herd.length, hz = herd.reduce((a, d) => a + d.z, 0)/herd.length;
       if (Math.hypot(this.x - hx, this.z - hz) > 14) return this.walkTo(hx + this.rand(-5, 5), hz + this.rand(-5, 5));
       if (r < .42) return this.setState('graze', this.rand(8, 16));
-      if (r < .76){ let x, z, k = 0; do { x = clamp(hx + this.rand(-13, 13), A.x - A.half + 5, A.x + A.half - 5); z = clamp(hz + this.rand(-13, 13), A.z - A.half + 5, A.z + A.half - 5); } while (k++ < 20 && D.blocked(x, z, 5)); return this.walkTo(x, z); }
+      if (r < .76){ let x, z, k = 0; const [hl, hm] = aLoc(A, hx, hz); do { const w = aWld(A, clamp(hl + this.rand(-13, 13), -A.half + PEN + 1, A.half - PEN - 1), clamp(hm + this.rand(-13, 13), -A.half + PEN + 1, A.half - PEN - 1)); x = w[0]; z = w[1]; } while (k++ < 20 && D.blocked(x, z, 5)); return this.walkTo(x, z); }
       if (r < .94) return this.setState('idle', this.rand(3, 7));
       return this.setState('rest', this.rand(18, 30));
     } else {
@@ -355,7 +360,8 @@ class Dino {
       if (!this.gmove && this.gT <= 0){
         this.gT = this.rand(6, 12); const a = this.yaw + this.rand(-0.6, 0.6), r = this.rand(2, 3);
         let gx = this.x + Math.sin(a)*r, gz = this.z + Math.cos(a)*r;
-        if (Math.abs(gx - A.x) > A.half - 5 || Math.abs(gz - A.z) > A.half - 5 || D.blocked(gx, gz, 2)){ const k = r/(Math.hypot(A.x - this.x, A.z - this.z) || 1); gx = this.x + (A.x - this.x)*k; gz = this.z + (A.z - this.z)*k; }
+        const [gl, gm] = aLoc(A, gx, gz);
+        if (Math.abs(gl) > A.half - PEN || Math.abs(gm) > A.half - PEN || D.blocked(gx, gz, 2)){ const k = r/(Math.hypot(A.x - this.x, A.z - this.z) || 1); gx = this.x + (A.x - this.x)*k; gz = this.z + (A.z - this.z)*k; }
         this.gx = gx; this.gz = gz; this.gmove = true;
       }
       if (this.gmove){ const d = this.steer(dt, this.gx, this.gz, sp.grazeV); turned = true; if (d < 0.7) this.gmove = false; }
@@ -368,7 +374,7 @@ class Dino {
     let cx = 0, cz = 0;
     for (const o of D.obs){ if (Math.abs(o.x - this.x) > 12 || Math.abs(o.z - this.z) > 12) continue; const ex = this.x - o.x, ez = this.z - o.z, d = Math.hypot(ex, ez), R = o.r + sp.bodyR*0.7; if (d < R && d > 0){ cx += ex/d*(R - d); cz += ez/d*(R - d); } }
     for (const d of D.dinos) if (d !== this){ const ex = this.x - d.x, ez = this.z - d.z, dd = Math.hypot(ex, ez), R = (sp.bodyR + d.sp.bodyR)*0.8; if (dd < R && dd > 0){ cx += ex/dd*(R - dd)*0.5; cz += ez/dd*(R - dd)*0.5; } }
-    if (sp.key === 'tri'){ const m = A.half - 2.5; cx += clamp(A.x - m - this.x, 0, 9) + clamp(A.x + m - this.x, -9, 0); cz += clamp(A.z - m - this.z, 0, 9) + clamp(A.z + m - this.z, -9, 0); }
+    if (sp.key === 'tri'){ const m = A.half - PEN + 1.5, [ql, qm] = aLoc(A, this.x, this.z), pl = clamp(-m - ql, 0, 9) + clamp(m - ql, -9, 0), pm = clamp(-m - qm, 0, 9) + clamp(m - qm, -9, 0), c = Math.cos(A.yaw), s = Math.sin(A.yaw); cx += pl*c + pm*s; cz += -pl*s + pm*c; }
     const cl = Math.hypot(cx, cz), cm = 0.8*dt; if (cl > cm){ cx *= cm/cl; cz *= cm/cl; } this.x += cx; this.z += cz;
     // 趴下
     const lieT = this.state === 'rest' ? 1 : 0; this.lie += clamp(lieT - this.lie, -dt*0.4, dt*0.4);
@@ -717,6 +723,6 @@ function build(W, PL, opt){
   Object.assign(D, { update, setEco: v => { eco = !!v; }, dispose, focus, TRIS, geoms: () => { geoms(TRI); geoms(BRA); return TRIS; }, get tris(){ return TRIS; } });
   return D;
 }
-PK.dinos = { build, Dino, TRI, BRA, LABEL, PROP, modelProps, geoms };
+PK.dinos = { pickSite, build, Dino, TRI, BRA, LABEL, PROP, modelProps, geoms };
 })();
 </script>

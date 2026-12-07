@@ -99,6 +99,7 @@ function applyGfx(){
   if (W) W.setEco(!hi);
   if (PL) PL.setEco(!hi);
   if (DN) DN.setEco(!hi);
+  if (BD) BD.setEco(!hi);
   resize(); shDirty = true;
 }
 function resize(){
@@ -110,16 +111,19 @@ window.addEventListener('resize', resize);
 
 /* ================= 小島：地形與水（Island.html）、植被（Plants.html） =================
    島完全由 seed 決定；同一個 seed 已經蓋好就不重蓋。 */
-let W = null, PL = null, DN = null;
+let W = null, PL = null, DN = null, BD = null;
 function buildIsland(seed){
   if (W && W.seed === seed) return;
+  if (BD){ scene.remove(BD.group); BD.dispose(); BD = null; }
   if (DN){ scene.remove(DN.group); DN.dispose(); DN = null; }
   if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
   W = PK.island.build(seed); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
-  PL = PK.plants.build(W, { eco: SET.gfx === 'eco' }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
+  BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
+  PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
+  DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
   cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
   updateCamera(); W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
@@ -1188,6 +1192,7 @@ function frame(now){
     const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
     if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
     if (DN && DN.update(camera, dt, clockT, 1.5)) shDirty = true;
+    if (BD && BD.update(camera, dt, lightMin(), lightSt.night, clockT)) shDirty = true;   // 建築燈光、直升機班次（跟著畫面時間）
   }
   shadowTick();
   renderer.render(scene, camera);
@@ -1211,7 +1216,7 @@ S = newPark(); S.seed = 20261107; S.time = 600;
 { const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>
