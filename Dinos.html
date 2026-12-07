@@ -278,7 +278,7 @@ function pickSite(W){
 /* 三角龍範圍（圍欄）是依入口區方向轉過的正方形（area.yaw）：下面兩個換算本地座標（圍欄中心＝原點、+z 朝森林）和世界座標 */
 const aLoc = (A, x, z) => { const c = Math.cos(A.yaw), s = Math.sin(A.yaw), dx = x - A.x, dz = z - A.z; return [dx*c - dz*s, dx*s + dz*c]; };
 const aWld = (A, lx, lz) => { const c = Math.cos(A.yaw), s = Math.sin(A.yaw); return [A.x + lx*c + lz*s, A.z - lx*s + lz*c]; };
-const PEN = 12;   // 三角龍身體中心離圍欄至少這麼遠（頭伸出去也碰不到柱子與鐵網；用 tools/ 的模擬確認）
+const PEN = 6.5;   // 三角龍身體中心離圍欄至少這麼遠（頭伸出去也碰不到柱子與鐵網；用 tools/ 的模擬確認）
 
 /* ---------- 一隻恐龍 ---------- */
 class Dino {
