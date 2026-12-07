@@ -42,7 +42,9 @@ const VIEWS = [
   ['拉近森林', c => ({ dist: 32, pitch: 0.62, ...c.forest })],
   ['低角度近看', c => ({ dist: 14, pitch: 0.24, ...c.forest })],
   ['恐龍區近看', c => ({ dist: 45, pitch: 0.3, ...c.dino })],   // 三角龍活動範圍中央，4 隻恐龍大多在近級
-  ['腕龍低角度', c => ({ dist: 60, pitch: 0.2, ...c.bra })]    // 林緣外側，低角度看腕龍和後面的森林（最壞情況）
+  ['腕龍低角度', c => ({ dist: 60, pitch: 0.2, ...c.bra })],   // 林緣外側，低角度看腕龍和後面的森林（最壞情況）
+  ['入口區近看', c => ({ dist: 85, pitch: 0.38, ...c.entry, min: 682 })],   // 三棟建築、圍欄、三角龍、直升機（11:22 降落中）全在畫面裡
+  ['入口區低角度', c => ({ dist: 28, pitch: 0.18, ...c.pad, min: 689 })]   // 停機坪旁低角度：直升機停機、旋翼轉、草被吹，後面是遊客中心與森林
 ];
 const browser = await chromium.launch({ ...(fs.existsSync('/usr/bin/google-chrome') ? { executablePath: '/usr/bin/google-chrome' } : {}), args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
 const out = {};
@@ -71,8 +73,9 @@ for (const gfx of ['hi', 'eco']){
       const P = window.__park, cam = P.cam;
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, 414 / 896);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
-      const fd = P.DN.focus(0), fb = P.DN.focus(1);
-      const to = new Function('c', 'return (' + f + ')(c)')({ over, forest: { tx: forest.x, tz: forest.z }, dino: { tx: fd.x, tz: fd.z }, bra: { tx: fb.x, tz: fb.z } });
+      const fd = P.DN.focus(0), fb = P.DN.focus(1), fe = P.BD.focus('entry'), fp = P.BD.focus('pad');
+      const to = new Function('c', 'return (' + f + ')(c)')({ over, forest: { tx: forest.x, tz: forest.z }, dino: { tx: fd.x, tz: fd.z }, bra: { tx: fb.x, tz: fb.z }, entry: { tx: fe.x, tz: fe.z }, pad: { tx: fp.x, tz: fp.z } });
+      if (to.min !== undefined){ P.VIEW.lock = true; P.VIEW.min = to.min; delete to.min; } else P.VIEW.lock = false;   // 入口區的角度固定畫面時間，直升機才一定在畫面裡
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));
     }, [VIEWS.find(v => v[0] === name)[1].toString(), forest]);
     const left = await settle();
@@ -124,8 +127,8 @@ await browser.close(); server.close();
 // 表格
 const VN = VIEWS.map(v => v[0]);
 const row = (g, v) => { const r = out[g].views[v], c = r.cats; const e = k => c[k] ? `${c[k].calls}+${c[k].sCalls}` : '0';
-  return `| ${g === 'hi' ? '高' : '省電'} | ${v} | ${Math.round(r.total.effTri / 1000) / 10} 萬 | ${r.total.calls} | ${e('terrain')} | ${e('plants')} | ${e('dino')} |`; };
-const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製次數（含影子） | 地形＋水＋天空（畫面+影子） | 植物（畫面+影子） | 恐龍（畫面+影子） |', '|---|---|---|---|---|---|---|'];
+  return `| ${g === 'hi' ? '高' : '省電'} | ${v} | ${Math.round(r.total.effTri / 1000) / 10} 萬 | ${r.total.calls} | ${e('terrain')} | ${e('plants')} | ${e('dino')} | ${e('building')} | ${e('people')} |`; };
+const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製次數（含影子） | 地形＋水＋天空（畫面+影子） | 植物（畫面+影子） | 恐龍（畫面+影子） | 建築（畫面+影子） | 直升機（畫面+影子） |', '|---|---|---|---|---|---|---|---|'];
 for (const g of ['hi', 'eco']) for (const v of VN) lines.push(row(g, v));
 lines.push('', '| 畫質 | 開啟到看見島（電腦軟體繪圖） | 粗略全島圖計算 | 開機時算的塊數 | 飛越全島每格補塊時間 | JS 記憶體尖峰 | 植物補塊每格（95%／最長） | 飛越時植物還沒種完的格數 |', '|---|---|---|---|---|---|---|---|');
 for (const g of ['hi', 'eco']){ const o = out[g].open, f = out[g].fly; lines.push(`| ${g === 'hi' ? '高' : '省電'} | ${o.readyMs} ms | ${o.buildMs} ms | ${o.tiles} | ${f.p95Ms} ms（95% 的格以內）／最長 ${f.maxSliceMs} ms（最大單步 ${f.maxStepMs} ms、${f.frames} 格、約 ${f.meters} 公尺、留著 ${f.tiles} 塊） | ${f.heapMB} MB | ${f.plantP95} ms／${f.plantMax} ms（留著 ${f.plantChunks} 塊、累計種 ${f.plantTotal} 棵） | ${f.lateFrames}／${f.frames2} |`); }
