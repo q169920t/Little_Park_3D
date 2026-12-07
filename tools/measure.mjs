@@ -35,17 +35,8 @@ const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/h
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-const VIEWS = [
-  ['全島總覽', c => ({ dist: c.over, pitch: 0.68, tx: 0, tz: 0 })],
-  ['高空俯瞰', c => ({ dist: 600, pitch: 0.9, ...c.forest })],
-  ['中距離', c => ({ dist: 120, pitch: 0.6, ...c.forest })],
-  ['拉近森林', c => ({ dist: 32, pitch: 0.62, ...c.forest })],
-  ['低角度近看', c => ({ dist: 14, pitch: 0.24, ...c.forest })],
-  ['恐龍區近看', c => ({ dist: 45, pitch: 0.3, ...c.dino })],   // 三角龍活動範圍中央，4 隻恐龍大多在近級
-  ['腕龍低角度', c => ({ dist: 60, pitch: 0.2, ...c.bra })],   // 林緣外側，低角度看腕龍和後面的森林（最壞情況）
-  ['入口區近看', c => ({ dist: 85, pitch: 0.38, ...c.entry, min: 682 })],   // 三棟建築、圍欄、三角龍、直升機（11:22 降落中）全在畫面裡
-  ['入口區低角度', c => ({ dist: 28, pitch: 0.18, ...c.pad, min: 689 })]   // 停機坪旁低角度：直升機停機、旋翼轉、草被吹，後面是遊客中心與森林
-];
+// 角度定義在 Perf.html 的 PK.perf.VIEWS（手機「效能測試」共用）；這裡只取名字
+const VIEWS = (await (async () => { const m = fs.readFileSync(path.join(here, '..', 'Perf.html'), 'utf8'); return [...m.matchAll(/\{ name: '([^']+)'/g)].map(x => [x[1]]); })());
 const browser = await chromium.launch({ ...(fs.existsSync('/usr/bin/google-chrome') ? { executablePath: '/usr/bin/google-chrome' } : {}), args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
 const out = {};
 for (const gfx of ['hi', 'eco']){
@@ -59,25 +50,16 @@ for (const gfx of ['hi', 'eco']){
   await pg.waitForFunction(() => window.__park && window.__park.W, null, { timeout: 120000 });
   out[gfx] = { views: {} };
   out[gfx].open = await pg.evaluate(() => { const W = window.__park.W; return { readyMs: W.stats.readyAt, buildMs: Math.round(W.stats.build), tiles: W.stats.built }; });
-  // 森林中心：森林最濃、地勢平緩、不在水裡的地方（同一個 seed 每次都選同一點）
-  const forest = await pg.evaluate(() => {
-    const W = window.__park.W; let best = null, bs = -1;
-    for (let x = -1300; x <= 1300; x += 40) for (let z = -1300; z <= 1300; z += 40){
-      if (W.waterAt(x, z).t || W.zone(x, z) !== 2 || W.hAt(x, z) < 3 || W.slope(x, z) > 0.35) continue;
-      let sc = 0; for (let dx = -40; dx <= 40; dx += 20) for (let dz = -40; dz <= 40; dz += 20) sc += W.forest(x + dx, z + dz);
-      if (sc > bs){ bs = sc; best = { x, z }; } }
-    return best; });
   const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && !(P.DN && !P.DN.ready) && i > 3) break; } return P.W.pending(); });
-  for (const [name, f] of VIEWS){
-    await pg.evaluate(([f, forest]) => {
-      const P = window.__park, cam = P.cam;
+  for (const [name] of VIEWS){
+    await pg.evaluate(name => {
+      const P = window.__park, cam = P.cam, PK = window.PK;
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, 414 / 896);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
-      const fd = P.DN.focus(0), fb = P.DN.focus(1), fe = P.BD.focus('entry'), fp = P.BD.focus('pad');
-      const to = new Function('c', 'return (' + f + ')(c)')({ over, forest: { tx: forest.x, tz: forest.z }, dino: { tx: fd.x, tz: fd.z }, bra: { tx: fb.x, tz: fb.z }, entry: { tx: fe.x, tz: fe.z }, pad: { tx: fp.x, tz: fp.z } });
+      const to = PK.perf.VIEWS.find(v => v.name === name).to(PK.perf.ctx(P.W, P.DN, P.BD, over));
       if (to.min !== undefined){ P.VIEW.lock = true; P.VIEW.min = to.min; delete to.min; } else P.VIEW.lock = false;   // 入口區的角度固定畫面時間，直升機才一定在畫面裡
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));
-    }, [VIEWS.find(v => v[0] === name)[1].toString(), forest]);
+    }, name);
     const left = await settle();
     const r = await pg.evaluate(() => { const P = window.__park; return window.PK.perf.measure(P.renderer, P.scene, P.camera, P.renderer.getPixelRatio() > 1.2 ? 'hi' : 'eco'); });
     r.pending = left;

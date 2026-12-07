@@ -120,7 +120,7 @@ function buildIsland(seed){
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
   W = PK.island.build(seed); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
-  BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
+  BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV, px: () => renderer.domElement.height }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
   PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
   DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
@@ -139,7 +139,7 @@ let lightSt = SKY.apply(720);
 /* ================= 鏡頭 =================
    觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。
    鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
-const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null };
+const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null, lift: 0, hold: false };   // lift：看的中心點比地面高多少（跟隨恐龍、看建築時用）；hold：lift 先留著，碰一下畫面才慢慢放掉
 const PITCH_MIN = 0.22, PITCH_MAX = 1.42, DIST_MIN = 10, DIST_MAX = 16000;
 function clampCam(){
   cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
@@ -149,11 +149,12 @@ function clampCam(){
 }
 function updateCamera(){
   const cp = Math.cos(cam.pitch);
-  const want = W ? Math.max(0, W.hAt(cam.tx, cam.tz)) : 0;
+  const want = (W ? Math.max(0, W.hAt(cam.tx, cam.tz)) : 0) + cam.lift;
   cam.ty += (want - cam.ty) * 0.15;   // 看的中心點慢慢跟上地面高度，不會一跳一跳
   const px = cam.tx + cam.dist * cp * Math.sin(cam.yaw), pz = cam.tz + cam.dist * cp * Math.cos(cam.yaw);
   let py = cam.ty + cam.dist * Math.sin(cam.pitch);
   if (W){ const g = W.surfAt(px, pz) + 3; if (py < g) py = g; }   // 不鑽進山裡、水裡
+  if (BD){ const rf = BD.roofAt(px, pz); if (rf > -1e8 && py < rf + 2) py = rf + 2; }   // 也不鑽進建築裡（站在屋頂上方時抬高）
   camera.position.set(px, py, pz);
   camera.lookAt(cam.tx, cam.ty, cam.tz);
   // 鏡頭很遠時近平面、遠平面跟著放大（近平面太小遠處地形會閃爍）
@@ -169,12 +170,16 @@ function overDist(){
   return clamp(islandR() * 1.08 / Math.min(tv * 1.25, th), 150, DIST_MAX);   // 大島：直式手機要拉到約 1 萬多公尺才放得下全島（含小島）
 }
 function overview(now){
-  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.68 };
+  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.68, lift: 0 };
+  stopFollow();
   if (now){ Object.assign(cam, to); cam.anim = null; updateCamera(); return; }
-  cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to, t: 0 };
+  cam.anim = { from: camFrom(), to, t: 0 };
 }
+const camFrom = () => ({ tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, lift: cam.lift });
+const yawNear = y => cam.yaw + Math.atan2(Math.sin(y - cam.yaw), Math.cos(y - cam.yaw));   // 轉最近的那一邊
 function camAnimTick(dt){
   const a = cam.anim; if (!a) return;
+  if (a.follow){ a.to.tx = a.follow.x; a.to.tz = a.follow.z; }   // 飛向會走動的恐龍：目標每格更新
   a.t = Math.min(1, a.t + dt / (a.dur || 0.8));
   const k = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2;
   for (const key in a.to) cam[key] = a.from[key] + (a.to[key] - a.from[key]) * k;
@@ -219,13 +224,43 @@ function pickGround(px, py){
 function flyTo(p){
   const lim = islandR() * 1.1, r = Math.hypot(p.x, p.z), k = r > lim ? lim / r : 1, x = p.x * k, z = p.z * k;
   const far = Math.hypot(x - cam.tx, z - cam.tz);
-  cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to: { tx: x, tz: z, dist: 160, yaw: cam.yaw, pitch: 0.62 }, t: 0, dur: clamp(0.9 + far / 2500, 0.9, 2.2) };
+  cam.anim = { from: camFrom(), to: { tx: x, tz: z, dist: 160, yaw: cam.yaw, pitch: 0.62, lift: 0 }, t: 0, dur: clamp(0.9 + far / 2500, 0.9, 2.2) };
+}
+/* ---- 跟隨恐龍：鏡頭中心平順追著恐龍身體（約 0.5 秒追上，走路的上下起伏不會讓畫面晃）；繞著轉、縮放照常 ---- */
+let follow = null;
+const _pv3 = new THREE.Vector3();
+function pickDino(px, py){   // 螢幕上離手指 60 點以內最近的恐龍（用螢幕距離，不靠網格碰撞，遠處也點得到）
+  if (!DN || !DN.ready) return null;
+  let best = null, bd = 60;
+  for (const d of DN.dinos){
+    if (!d.g.visible) continue;
+    _pv3.copy(d.sphere.center).project(camera); if (_pv3.z > 1) continue;
+    const dd = Math.hypot((_pv3.x + 1) / 2 * vw - px, (1 - _pv3.y) / 2 * vh - py);
+    if (dd < bd){ bd = dd; best = d; }
+  }
+  return best;
+}
+function followDino(d){
+  if (!W || !d) return;
+  follow = d; cam.hold = false; followUi();
+  // 飛到恐龍側前方、略高的位置（三角龍約 18 公尺、腕龍約 40 公尺），之後開始跟隨
+  const to = { tx: d.x, tz: d.z, dist: d.sp.key === 'bra' ? 40 : 18, yaw: yawNear(d.yaw + 0.8), pitch: 0.34, lift: d.sp.camY * 0.45 };
+  cam.anim = { from: camFrom(), to, t: 0, dur: clamp(0.9 + Math.hypot(d.x - cam.tx, d.z - cam.tz) / 2500, 0.9, 2.2), follow: d };
+}
+function stopFollow(){ if (!follow) return; follow = null; followUi(); }
+function followTick(dt){
+  if (follow){
+    if (!cam.anim){
+      cam.tx += (follow.x - cam.tx) * (1 - Math.exp(-dt / 0.45)); cam.tz += (follow.z - cam.tz) * (1 - Math.exp(-dt / 0.45));
+      cam.lift += (follow.sp.camY * 0.45 - cam.lift) * (1 - Math.exp(-dt / 0.4));
+    }
+  } else if (!cam.anim && !cam.hold && cam.lift > 0.01) cam.lift *= Math.exp(-dt * 1.2);
 }
 const two = () => { const [a, b] = [...pointers.values()]; return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) }; };
 cv.addEventListener('pointerdown', e => {
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  cam.anim = null; closeMenu();
+  cam.anim = null; cam.hold = false; closeMenu();
   tap = pointers.size === 1 && !(e.pointerType === 'mouse' && (e.button !== 0 || e.shiftKey)) ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
   if (e.pointerType === 'mouse'){
     const pan = e.button === 2 || e.button === 1 || e.shiftKey;
@@ -233,7 +268,7 @@ cv.addEventListener('pointerdown', e => {
     return;
   }
   if (pointers.size === 1) gesture = { mode: 'orbit', lx: e.clientX, ly: e.clientY };
-  else if (pointers.size === 2){ const t = two(); gesture = { mode: 'multi', lx: t.mx, ly: t.my, ld: t.d, la: t.ang }; }
+  else if (pointers.size === 2){ const t = two(); gesture = { mode: 'multi', lx: t.mx, ly: t.my, ld: t.d, la: t.ang, mv: 0 }; }
 });
 cv.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
@@ -244,20 +279,26 @@ cv.addEventListener('pointermove', e => {
     cam.yaw -= (e.clientX - g.lx) * 0.006; cam.pitch += (e.clientY - g.ly) * 0.005;
     g.lx = e.clientX; g.ly = e.clientY; clampCam();
   } else if (g.mode === 'pan'){
-    anchorTo(g.anchor, e.clientX, e.clientY);
+    stopFollow(); anchorTo(g.anchor, e.clientX, e.clientY);
   } else if (g.mode === 'multi' && pointers.size >= 2){
     const t = two(), wp = groundAt(g.lx, g.ly);
     cam.dist *= g.ld / Math.max(10, t.d);
     let da = t.ang - g.la; da = Math.atan2(Math.sin(da), Math.cos(da));
     cam.yaw += da; clampCam();
-    anchorTo(wp, t.mx, t.my);
+    if (follow){ g.mv += Math.hypot(t.mx - g.lx, t.my - g.ly); if (g.mv > 40) stopFollow(); }   // 跟隨中：雙指縮放、轉動不取消，平移超過約 40 點才取消
+    if (!follow) anchorTo(wp, t.mx, t.my);
     g.lx = t.mx; g.ly = t.my; g.ld = t.d; g.la = t.ang;
   }
 });
 function endPointer(e){
   if (!pointers.has(e.pointerId)) return;
-  if (tap && e.type === 'pointerup' && pointers.size === 1 && performance.now() - tap.t < 450 && cam.dist > FLY_FROM && W && modal.hidden){
-    const p = pickGround(tap.x, tap.y); if (p) flyTo(p);
+  if (tap && e.type === 'pointerup' && pointers.size === 1 && performance.now() - tap.t < 450 && W && modal.hidden && !PT){
+    const d = pickDino(tap.x, tap.y);
+    if (d) followDino(d);   // 點到恐龍：飛過去並跟隨
+    else {
+      stopFollow();
+      if (cam.dist > FLY_FROM){ const p = pickGround(tap.x, tap.y); if (p) flyTo(p); }
+    }
   }
   tap = null;
   pointers.delete(e.pointerId);
@@ -268,15 +309,25 @@ cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', endPointer);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('wheel', e => {
-  e.preventDefault(); cam.anim = null;
+  e.preventDefault(); cam.anim = null; cam.hold = false;
   const wp = groundAt(e.clientX, e.clientY);
   cam.dist *= Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0013)); clampCam();
-  anchorTo(wp, e.clientX, e.clientY);
+  if (!follow) anchorTo(wp, e.clientX, e.clientY);
 }, { passive: false });
 // Safari 的系統縮放手勢不要放大整個網頁
 window.addEventListener('gesturestart', e => e.preventDefault());
 window.addEventListener('gesturechange', e => e.preventDefault());
 $id('homeBtn').addEventListener('click', () => overview(false));
+// 看建築：每按一次依序飛到 遊客中心 → 圍欄大門 → 停機坪（事先調好的角度，方向用入口區算）
+let bviewN = 0;
+$id('bldBtn').addEventListener('click', () => {
+  if (!BD || PT) return;
+  stopFollow();
+  const v = BD.view(bviewN++); cam.hold = true;
+  cam.anim = { from: camFrom(), to: { tx: v.x, tz: v.z, dist: v.dist, yaw: yawNear(v.yaw), pitch: v.pitch, lift: v.lift }, t: 0, dur: clamp(1.2 + Math.hypot(v.x - cam.tx, v.z - cam.tz) / 2500, 1.2, 2.4) };
+  toast(v.name, false, 1400);
+});
+$id('followX').addEventListener('click', stopFollow);
 
 /* ================= HUD ================= */
 const CATS = [
@@ -290,8 +341,28 @@ function renderTabs(){
   $id('tabs').innerHTML = CATS.map(c => `<button class="tab" data-cat="${c.id}" aria-pressed="${cat === c.id}"><span class="ic">${c.ic}</span><span class="nm">${c.nm}</span></button>`).join('');
   const tray = $id('tray');
   tray.hidden = !cat;
-  if (cat) tray.innerHTML = `<div class="empty">「${esc(CATS.find(c => c.id === cat).nm)}」的內容之後的階段才會加入。</div>`;
+  if (cat === 'dino') tray.innerHTML = dinoCards();
+  else if (cat) tray.innerHTML = `<div class="empty">「${esc(CATS.find(c => c.id === cat).nm)}」的內容之後的階段才會加入。</div>`;
 }
+// 「恐龍」分頁：列出每一隻（圖示、名字、正在做什麼），點一下飛過去跟隨
+function dinoCards(){
+  if (!DN || !DN.ready) return '<div class="empty">恐龍還在準備中…</div>';
+  const L = PK.dinos.LABEL;
+  return DN.dinos.map((d, i) => `<button class="dcard" data-di="${i}" aria-pressed="${follow === d}"><span class="ic">${d.sp.key === 'bra' ? '🦕' : '🦖'}</span><span><b>${esc(d.name)}</b><small>${esc(L[d.state] || '')}</small></span></button>`).join('');
+}
+function dinoTrayTick(){   // 每 0.5 秒只更新文字，不重畫按鈕（手指按著時才不會被打斷）
+  if (cat !== 'dino' || !DN || !DN.ready) return;
+  const bs = $id('tray').querySelectorAll('[data-di]');
+  if (bs.length !== DN.dinos.length){ $id('tray').innerHTML = dinoCards(); return; }
+  const L = PK.dinos.LABEL;
+  bs.forEach((b, i) => { const d = DN.dinos[i], sm = b.querySelector('small'), t = L[d.state] || ''; if (sm.textContent !== t) sm.textContent = t; b.setAttribute('aria-pressed', String(follow === d)); });
+}
+function followUi(){
+  $id('followBar').hidden = !follow;
+  if (follow) $id('followTxt').textContent = '跟隨：' + follow.name;
+  dinoTrayTick();
+}
+$id('tray').addEventListener('click', e => { const b = e.target.closest('[data-di]'); if (b && DN && DN.dinos[+b.dataset.di]) followDino(DN.dinos[+b.dataset.di]); });
 $id('tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-cat]'); if (!b) return;
   cat = cat === b.dataset.cat ? '' : b.dataset.cat; renderTabs(); placeHome();
@@ -300,7 +371,7 @@ $id('tabs').addEventListener('click', e => {
 function placeHome(){
   const h = $id('tools').getBoundingClientRect().height, tb = $id('timeBar');
   tb.style.bottom = (h + 10) + 'px';
-  $id('homeBtn').style.bottom = (h + 12 + (tb.hidden ? 0 : tb.getBoundingClientRect().height + 10)) + 'px';
+  $id('camBtns').style.bottom = (h + 12 + (tb.hidden ? 0 : tb.getBoundingClientRect().height + 10)) + 'px';
 }
 function updateHud(){
   if (!S) return;
@@ -359,7 +430,7 @@ function menuHtml(){
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
-    (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('dino', '🦕', '看恐龍（測試）', `<span style="opacity:.7;font-size:12px">${dinoSeeN ? '三角龍' : '腕龍'}</span>`) : '') +
+    (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('ptest', '⏱️', '效能測試（測試）', '<span style="opacity:.7;font-size:12px">約 5 分鐘</span>') : '') +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
     '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
 }
@@ -375,7 +446,6 @@ function openMenu(){
   mainMenu.hidden = false; mainMenu.innerHTML = menuHtml();
   if (SV.p && Date.now() - SV.bkAt > 60000) bkFetch(SV.p);   // 超過 60 秒沒抓：背景重抓「被換掉的進度」
 }
-let dinoSeeN = 1;   // 測試用「看恐龍」：下一次點要看哪一邊
 function closeMenu(){ mainMenu.hidden = true; }
 $id('menuBtn').addEventListener('click', e => { e.stopPropagation(); if (mainMenu.hidden) openMenu(); else closeMenu(); });
 document.addEventListener('pointerdown', e => { if (!mainMenu.hidden && !mainMenu.contains(e.target) && e.target !== $id('menuBtn')) closeMenu(); }, true);
@@ -387,12 +457,109 @@ mainMenu.addEventListener('click', e => {
   closeMenu();
   if (k === 'time') openTimeBar();
   else if (k === 'perf') perfCard();
-  else if (k === 'dino'){ dinoSeeN = 1 - dinoSeeN; if (DN){ const f = DN.focus(dinoSeeN); cam.anim = { from: { tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch }, to: { tx: f.x, tz: f.z, dist: f.dist, yaw: cam.yaw, pitch: 0.35 }, t: 0, dur: 1.6 }; } }
+  else if (k === 'ptest') ptConfirm();
   else if (k === 'bk') backupCard();
   else if (k === 'name') renameCard();
   else if (k === 'out') logoutCard();
   else if (k === 'adm'){ ADM.from = 'game'; adminGate(); }
 });
+
+/* ================= 效能測試（☰ 選單，只在測試網址）：給 iPhone 實機量 fps
+   高畫質、省電各跑一輪；每輪 6 個固定角度（和 tools/measure.mjs 同一份，Perf.html 的 PK.perf.VIEWS），每個角度鏡頭慢慢轉 20 秒、影子每格重畫。
+   測試中遊戲時間暫停、不存檔；結束後恢復原本的畫質、鏡頭、畫面時間。 */
+let PT = null;
+const PT_SETTLE_MIN = 1500, PT_SETTLE_MAX = 15000;
+let ptSec = 20;
+function ptConfirm(){
+  if (PT) return;
+  openModal(`<h2>效能測試</h2><p>會自動跑完「高畫質」和「省電」各 6 個角度，約 5 分鐘。測試中畫面會自己轉動，<b>請不要碰螢幕</b>，也不要切到別的程式。</p><p>測試不會改存檔，結束後畫質、鏡頭都會回到原本的樣子。</p>
+    <div class="row"><button class="btn" data-a="x">取消</button><button class="btn primary" data-a="ok">開始</button></div>`, c => {
+    c.querySelector('[data-a="x"]').onclick = closeModal;
+    c.querySelector('[data-a="ok"]').onclick = () => { closeModal(); ptStart(); };
+  });
+}
+function ptStart(sec){
+  if (PT || !W || !DN || !BD) return;
+  if (sec) ptSec = sec;
+  const views = PK.perf.VIEWS.filter(v => v.test);
+  PT = { views, gfxs: ['hi', 'eco'], gi: 0, vi: -1, ph: 'next', t0: performance.now(), tStart: performance.now(), res: { hi: [], eco: [] }, dpr: {}, aborted: false,
+    saved: { gfx: SET.gfx, cam: Object.assign({}, cam, { anim: null }), lock: VIEW.lock, min: VIEW.min }, msgAt: 0 };
+  stopFollow(); closeMenu(); cam.anim = null; cam.hold = false;
+  $id('ptShield').hidden = false; $id('ptStop').onclick = () => ptFinish(true);
+  ptUi();
+}
+function ptUi(){
+  const P = PT; if (!P) return;
+  const n = P.views.length, done = P.gi * n + Math.max(0, P.vi) + (P.ph === 'run' ? Math.min(1, (performance.now() - P.t0) / (ptSec * 1000)) : 0);
+  $id('ptBar').style.width = Math.round(done / (n * 2) * 100) + '%';
+  $id('ptMsg').textContent = P.vi < 0 ? '準備中…' : `${P.gfxs[P.gi] === 'hi' ? '高畫質' : '省電'}（第 ${P.gi + 1}／2 輪）：${P.views[P.vi].name}（${P.vi + 1}／${n}）${P.ph === 'settle' ? ' · 等地形和植物準備好' : ''}`;
+  $id('ptTitle').textContent = '效能測試中，請不要碰螢幕';
+}
+function ptView(v){
+  const to = v.to(PT.ctx);
+  if (to.min !== undefined){ VIEW.lock = true; VIEW.min = to.min; delete to.min; } else { VIEW.lock = true; VIEW.min = 720; }
+  cam.anim = null; cam.lift = 0; Object.assign(cam, to); cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
+}
+function ptTick(now, dt){
+  const P = PT;
+  if (P.ph === 'next'){
+    P.vi++;
+    if (P.vi >= P.views.length){ P.vi = 0; P.gi++; P.gfxInit = false; }
+    if (P.gi >= 2) return ptFinish(false);
+    if (!P.gfxInit){ SET.gfx = P.gfxs[P.gi]; applyGfx(); P.dpr[SET.gfx] = renderer.getPixelRatio(); P.ctx = PK.perf.ctx(W, DN, BD, overDist()); P.gfxInit = true; }
+    ptView(P.views[P.vi]); P.ph = 'settle'; P.t0 = now; ptUi(); return;
+  }
+  if (P.ph === 'settle'){
+    const left = W.pending() + (PL ? PL.pending() : 0) + (DN.ready ? 0 : 1);
+    if ((left === 0 && now - P.t0 > PT_SETTLE_MIN) || now - P.t0 > PT_SETTLE_MAX){ P.ph = 'run'; P.t0 = now; P.last = 0; P.dts = []; P.tri = 0; P.calls = 0; ptUi(); }
+    return;
+  }
+  if (P.ph === 'run'){
+    cam.yaw += dt * 0.25;   // 鏡頭慢慢轉
+    if (now - P.msgAt > 400){ P.msgAt = now; ptUi(); }
+    if (now - P.t0 >= ptSec * 1000){
+      const d = P.dts.slice().sort((a, b) => b - a), n = d.length, sum = d.reduce((a, b) => a + b, 0), k = Math.max(1, Math.ceil(n * 0.01)), w = d.slice(0, k).reduce((a, b) => a + b, 0) / k;
+      P.res[P.gfxs[P.gi]].push({ name: P.views[P.vi].name, fps: n && sum ? n * 1000 / sum : 0, fps1: w ? 1000 / w : 0, maxMs: n ? d[0] : 0, tri: P.tri, calls: P.calls, n });
+      P.ph = 'next';
+    }
+  }
+}
+function ptSample(now){
+  const P = PT; if (!P.last){ P.last = now; return; }
+  P.dts.push(now - P.last); P.last = now;
+  const i = renderer.info.render; if (i.triangles > P.tri) P.tri = i.triangles; if (i.calls > P.calls) P.calls = i.calls;
+}
+function ptFinish(aborted){
+  const P = PT; if (!P) return;
+  PT = null;
+  SET.gfx = P.saved.gfx; applyGfx();
+  cam.anim = null; Object.assign(cam, P.saved.cam); VIEW.lock = P.saved.lock; VIEW.min = P.saved.min;
+  $id('ptShield').hidden = true; shDirty = true;
+  const secs = Math.round((performance.now() - P.tStart) / 1000), has = P.res.hi.length + P.res.eco.length;
+  if (!has){ toast('效能測試已取消', false, 2600); return; }
+  const f1 = v => (Math.round(v * 10) / 10).toFixed(1), tw = v => v >= 10000 ? (v / 10000).toFixed(1) + ' 萬' : String(Math.round(v));
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const lines = [`小園長 效能測試${aborted ? '（中途停止，只有一部分）' : ''}`, `日期時間：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`,
+    `裝置：${navigator.userAgent}`, `螢幕：${screen.width}×${screen.height}，網頁 ${innerWidth}×${innerHeight}，裝置像素比 ${window.devicePixelRatio}`, `總測試時間：${secs} 秒（每個角度 ${ptSec} 秒，影子每格重畫，手機鎖 30 fps）`, ''];
+  for (const g of ['hi', 'eco']){
+    if (!P.res[g].length) continue;
+    lines.push(`【${g === 'hi' ? '高畫質' : '省電'}】解析度倍數 ${P.dpr[g] != null ? P.dpr[g] : '-'}`);
+    for (const r of P.res[g]) lines.push(`${r.name}：平均 ${f1(r.fps)} fps，最差 1% ${f1(r.fps1)} fps，最長一格 ${Math.round(r.maxMs)} 毫秒，三角形 ${tw(r.tri)}，繪製 ${r.calls} 次`);
+    lines.push('');
+  }
+  lines.push('（三角形＝繪製指令送出的數量，含影子，也含同一種樹沒顯示的外形，所以比「面數報告」的有效三角形大。）');
+  lines.push('請摸摸手機：不熱／溫／燙，寫在貼回來的文字後面：');
+  const text = lines.join('\n');
+  openModal(`<h2>效能測試結果</h2><p class="sm-p">按「複製」貼回 Chat；複製不了的話，長按下面的文字全選。</p><textarea class="ptta" id="ptText" readonly></textarea>
+    <div class="row"><button class="btn" data-a="x">關閉</button><button class="btn primary" data-a="cp">複製</button></div>`, c => {
+    const ta = c.querySelector('#ptText'); ta.value = text;
+    c.querySelector('[data-a="x"]').onclick = closeModal;
+    c.querySelector('[data-a="cp"]').onclick = async () => {
+      try { await navigator.clipboard.writeText(text); toast('已複製', false, 2000); }
+      catch (e) { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (e2) {} toast(ok ? '已複製' : '複製失敗，請長按文字全選後拷貝', !ok, 3000); }
+    };
+  });
+}
 
 /* ================= 存檔：自動存到 Google 雲端硬碟（每位家人一個檔案） ================= */
 const PKEY = 'little-park-player';
@@ -1130,6 +1297,7 @@ function logoutCard(){
 setInterval(() => { if (!document.hidden) save(); }, 15000);
 setInterval(() => { if (!document.hidden) jWrite(); }, 5000);
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden && PT) ptFinish(true);
   if (document.hidden){ SV.hiddenAt = Date.now(); jWrite(); saveSoon(true); return; }
   if (SV.hiddenAt && Date.now() - SV.hiddenAt > 20000) devCheck();
   SV.hiddenAt = 0;
@@ -1176,14 +1344,15 @@ function frame(now){
   if (TOUCHDEV && !frameDue(now)) return;
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   clockT += dt;
-  if (S && SV.ready && !SV.hold && modal.hidden && admP.hidden){
+  if (S && SV.ready && !SV.hold && modal.hidden && admP.hidden && !PT){
     S.time += dt * MIN_PER_SEC; S.meta.play = (S.meta.play || 0) + dt;
     if (S.time >= 1440){ S.time -= 1440; S.day++; }
   }
   PK.wind.value = clockT;
   lightSt = SKY.apply(lightMin());
   if (W) W.tick(clockT, dt, lightSt.night);
-  camAnimTick(dt);
+  if (PT) ptTick(now, dt);
+  camAnimTick(dt); followTick(dt);
   updateCamera();
   SKY.follow(camera);
   // 補地形塊和種植物共用每格畫面的時間（先補地形，剩下的給植物，植物至少留 1.2 毫秒）
@@ -1194,14 +1363,16 @@ function frame(now){
     if (DN && DN.update(camera, dt, clockT, 1.5)) shDirty = true;
     if (BD && BD.update(camera, dt, lightMin(), lightSt.night, clockT)) shDirty = true;   // 建築燈光、直升機班次（跟著畫面時間）
   }
+  if (PT && PT.ph === 'run') shDirty = true;   // 效能測試：影子每格都重畫（最重的情況）
   shadowTick();
   renderer.render(scene, camera);
+  if (PT && PT.ph === 'run') ptSample(now);
   fpsN++; triMax = Math.max(triMax, renderer.info.render.triangles);
   if (now - fpsT >= 1000){
     $id('fps').textContent = `${Math.round(fpsN * 1000 / (now - fpsT))} fps · ${(triMax / 10000).toFixed(1)} 萬三角形`;
     fpsN = 0; fpsT = now; triMax = 0;
   }
-  hudAcc += dt; if (hudAcc > 0.5){ hudAcc = 0; updateHud(); }
+  hudAcc += dt; if (hudAcc > 0.5){ hudAcc = 0; updateHud(); dinoTrayTick(); }
 }
 
 /* ================= 開始 ================= */
@@ -1216,7 +1387,7 @@ S = newPark(); S.seed = 20261107; S.time = 600;
 { const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { buildIsland, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>

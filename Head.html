@@ -51,10 +51,31 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--moss);outline-o
 .fps[hidden]{display:none}
 
 /* ---------- 回到全島總覽 ---------- */
-.homebtn{position:fixed;z-index:5;right:calc(env(safe-area-inset-right,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 92px);
+.cambtns{position:fixed;z-index:5;right:calc(env(safe-area-inset-right,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 92px);display:flex;gap:8px}
+.homebtn{position:static;
   height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:var(--panel);color:var(--ink);
   font-size:14px;font-weight:600;box-shadow:0 3px 10px rgba(0,0,0,.18);cursor:pointer;display:flex;align-items:center;gap:6px}
 .homebtn:active{transform:scale(.97)}
+/* ---------- 跟隨恐龍的小標籤 ---------- */
+.followbar{position:fixed;z-index:5;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 50px);display:flex;align-items:center;gap:4px;
+  background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:3px 4px 3px 14px;font-size:14px;font-weight:600;box-shadow:0 3px 10px rgba(0,0,0,.18);white-space:nowrap}
+.followbar[hidden]{display:none}
+.followbar button{border:0;background:#F2F0E6;width:32px;height:32px;border-radius:16px;font-size:15px;cursor:pointer}
+/* ---------- 恐龍分頁的清單 ---------- */
+.dcard{flex:none;border:1px solid var(--line);background:#F2F0E6;border-radius:12px;padding:6px 12px;display:flex;align-items:center;gap:8px;cursor:pointer;min-height:48px;text-align:left}
+.dcard .ic{font-size:24px;line-height:1}
+.dcard b{display:block;font-size:14px}
+.dcard small{display:block;font-size:12.5px;color:var(--muted)}
+.dcard[aria-pressed="true"]{background:var(--jungle);color:var(--white);border-color:var(--jungle)}
+.dcard[aria-pressed="true"] small{color:var(--white);opacity:.85}
+/* ---------- 效能測試 ---------- */
+.ptshield{position:fixed;inset:0;z-index:40;touch-action:none}
+.ptshield[hidden]{display:none}
+.ptbox{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 54px);width:min(calc(100% - 24px),360px);background:rgba(24,60,45,.88);color:var(--white);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.45}
+.ptbar{height:6px;background:rgba(255,255,255,.2);border-radius:3px;margin:6px 0 8px;overflow:hidden}
+.ptbar i{display:block;height:100%;width:0;background:var(--alert,#D5A33D)}
+.ptbox .btn{min-height:34px;padding:4px 14px}
+.ptta{width:100%;height:42vh;font:11px/1.4 ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:8px;padding:6px;background:#fff;color:#111;-webkit-user-select:text;user-select:text}
 
 /* ---------- 畫面時間（測試用） ---------- */
 .timebar{position:fixed;z-index:6;left:50%;transform:translateX(-50%);width:min(calc(100% - 24px),460px);background:var(--panel);
@@ -189,7 +210,9 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--moss);outline-o
   <button class="mbtn" id="menuBtn" aria-label="選單">☰</button>
 </header>
 <div class="fps" id="fps" hidden></div>
-<button class="homebtn" id="homeBtn" aria-label="回到全島總覽">🏝️ 全島總覽</button>
+<div class="cambtns" id="camBtns"><button class="homebtn" id="bldBtn" aria-label="看建築">🏛️ 看建築</button><button class="homebtn" id="homeBtn" aria-label="回到全島總覽">🏝️ 全島總覽</button></div>
+<div class="followbar" id="followBar" hidden><span id="followTxt"></span><button id="followX" aria-label="取消跟隨">✕</button></div>
+<div class="ptshield" id="ptShield" hidden><div class="ptbox"><b id="ptTitle">效能測試中</b><div id="ptMsg"></div><div class="ptbar"><i id="ptBar"></i></div><button id="ptStop" class="btn">停止</button></div></div>
 <div class="timebar" id="timeBar" hidden>
   <div class="tb-row"><b>畫面時間</b><span id="tbTxt"></span><button class="tb-x" id="tbClose" aria-label="關閉">✕</button></div>
   <input type="range" id="tbRange" min="0" max="1439" step="5" aria-label="畫面時間">

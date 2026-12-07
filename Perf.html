@@ -75,6 +75,31 @@ function warn(name, tris, limit){
   if (PK.isDev) console.warn(msg); else pending.push(msg);
 }
 function flush(isDev){ PK.isDev = !!isDev; if (isDev) pending.splice(0).forEach(m => console.warn(m)); else pending.length = 0; }
-PK.perf = { measure, html, warn, flush, CATS };
+/* ---------- 固定角度：tools/measure.mjs 和 ☰「效能測試」共用這一份 ---------- */
+// 森林中心：森林最濃、地勢平緩、不在水裡的地方（同一個 seed 每次都選同一點）
+function forestCenter(W){
+  let best = null, bs = -1;
+  for (let x = -1300; x <= 1300; x += 40) for (let z = -1300; z <= 1300; z += 40){
+    if (W.waterAt(x, z).t || W.zone(x, z) !== 2 || W.hAt(x, z) < 3 || W.slope(x, z) > 0.35) continue;
+    let sc = 0; for (let dx = -40; dx <= 40; dx += 20) for (let dz = -40; dz <= 40; dz += 20) sc += W.forest(x + dx, z + dz);
+    if (sc > bs){ bs = sc; best = { x, z }; } }
+  return best || { x: 0, z: 0 };
+}
+// test＝手機「效能測試」跑的 6 個；min＝固定畫面時間（入口區要讓直升機在畫面裡）
+const VIEWS = [
+  { name: '全島總覽', test: 1, to: c => ({ dist: c.over, pitch: 0.68, tx: 0, tz: 0 }) },
+  { name: '高空俯瞰', to: c => ({ dist: 600, pitch: 0.9, ...c.forest }) },
+  { name: '中距離', test: 1, to: c => ({ dist: 120, pitch: 0.6, ...c.forest }) },
+  { name: '拉近森林', test: 1, to: c => ({ dist: 32, pitch: 0.62, ...c.forest }) },
+  { name: '低角度近看', test: 1, to: c => ({ dist: 14, pitch: 0.24, ...c.forest }) },
+  { name: '恐龍區近看', to: c => ({ dist: 45, pitch: 0.3, ...c.dino }) },
+  { name: '腕龍低角度', to: c => ({ dist: 60, pitch: 0.2, ...c.bra }) },
+  { name: '入口區近看', test: 1, to: c => ({ dist: 85, pitch: 0.38, ...c.entry, min: 682 }) },
+  { name: '入口區低角度', test: 1, to: c => ({ dist: 28, pitch: 0.18, ...c.pad, min: 689 }) },
+  { name: '夜晚入口區近看', to: c => ({ dist: 85, pitch: 0.38, ...c.entry, min: 1290 }) }
+];
+const ctx = (W, DN, BD, over) => { const f = forestCenter(W), fd = DN.focus(0), fb = DN.focus(1), fe = BD.focus('entry'), fp = BD.focus('pad');
+  return { over, forest: { tx: f.x, tz: f.z }, dino: { tx: fd.x, tz: fd.z }, bra: { tx: fb.x, tz: fb.z }, entry: { tx: fe.x, tz: fe.z }, pad: { tx: fp.x, tz: fp.z } }; };
+PK.perf = { measure, html, warn, flush, CATS, VIEWS, ctx, forestCenter };
 })();
 </script>

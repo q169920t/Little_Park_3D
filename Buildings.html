@@ -45,11 +45,25 @@ class VB {
   get tris(){ return this.p.length/9; }
 }
 const P3 = (x, y, z) => new V3(x, y, z);
+// 走道（本地座標：起點、終點、寬度）與路燈位置：走道單側、約每 12 公尺一盞（太短的不放）
+const WALKS = [[PAD.x - 9.5, PAD.z, VC.x + 22, VC.z, 4], [VC.x, VC.z - 15.4, FENCE.x, FENCE.half + 1.2, 5], [HUT.x, HUT.z - 3, PAD.x, PAD.z + 9.5, 3]];
+const LAMPPOST = 4;   // 路燈高度（公尺）
+function pathLights(){
+  const out = [];
+  for (const [ax, az, bx, bz, w] of WALKS){
+    const len = Math.hypot(bx - ax, bz - az); if (len < 8) continue;
+    const n = Math.max(2, Math.round(len/12)), dx = (bx - ax)/len, dz = (bz - az)/len;
+    for (let i = 0; i < n; i++){ const t = (i + 0.5)/n; out.push([lerp(ax, bx, t) - dz*(w/2 + 0.8), lerp(az, bz, t) + dx*(w/2 + 0.8)]); }
+  }
+  return out;
+}
 /* 材質（每種一次繪製；整個遊戲只有一組） */
 const M = {
   solid: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.88 }),
   glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide, emissive: 0xffc27a, emissiveIntensity: 0 }),
-  lamp: new THREE.MeshBasicMaterial({ color: 0x777777 }),   // 燈的顏色來自每盞燈自己（圍欄黃、停機坪綠），亮度用 color 調
+  lampA: new THREE.MeshBasicMaterial({ color: 0x777777 }),   // 燈的顏色來自每盞燈自己，亮度用 color 調：A、B＝圍欄黃燈兩組交錯閃，S＝停機坪、路燈恆亮
+  lampB: new THREE.MeshBasicMaterial({ color: 0x777777 }),
+  lampS: new THREE.MeshBasicMaterial({ color: 0x777777 }),
 };
 // 圍欄鐵網：程式畫的網格貼圖（alphaTest，不用排序）
 const meshTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.strokeStyle = 'rgba(70,82,90,1)'; g.lineWidth = 3;
@@ -138,7 +152,7 @@ function buildFence(L, gy){
     for (let i = 0; i <= n; i++){ const t = i/n, x = lerp(ax, bx, t), z = lerp(az, bz, t); if (gate && Math.abs(x) < 6) continue; pts.push([x, z]); } };
   side(-H, -H, H, -H); side(H, -H, H, H); side(H, H, -H, H, true); side(-H, H, -H, -H);
   const uniq = []; for (const p of pts) if (!uniq.some(q => Math.abs(q[0] - p[0]) < 0.1 && Math.abs(q[1] - p[1]) < 0.1)) uniq.push(p);
-  for (const [x, z] of uniq){ const g = gy(x, z); o.box(x, g + 2.6, z, 0.7, 6.4, 0.7, C.con); if (L < 2) lamps.push([x, g + 5.96, z]); }   // 柱子往下多埋 0.6 公尺
+  for (const [x, z] of uniq){ const g = gy(x, z); o.box(x, g + 2.6, z, 0.7, 6.4, 0.7, C.con); if (L < 2) lamps.push([x, g + 5.96, z, 0xffc14d, ((Math.round(x/5) + Math.round(z/5)) & 1) ? 'A' : 'B']); }   // 柱子往下多埋 0.6 公尺；相鄰柱子交錯閃
   // 每一段：鋼梁＋鐵網
   const seg = (ax, az, bx, bz) => { const len = Math.hypot(bx - ax, bz - az), ry = Math.atan2(bz - az, bx - ax);
     const cx = (ax + bx)/2, cz = (az + bz)/2, ga = gy(ax, az), gb = gy(bx, bz), gm = (ga + gb)/2;
@@ -161,7 +175,7 @@ function buildFence(L, gy){
       if (L === 0) o.box(cx, g0 + 3.3, H, 0.22, 6.6, 0.2, C.metD, 0, 0, s*0.72); }
     nm.quad(P3(cx - 2.6, g0 + 0.6, H), P3(cx + 2.6, g0 + 0.6, H), P3(cx + 2.6, g0 + 6.05, H), P3(cx - 2.6, g0 + 6.05, H), '#ffffff'); nm.uv = nm.uv || []; nm.uv.push(0, 0, 1.7, 0, 1.7, 1.8, 0, 0, 1.7, 1.8, 0, 1.8);
   }
-  if (L < 2) for (const x of [-6.6, 6.6]) lamps.push([x, g0 + 8.35, H]);
+  if (L < 2) [-6.6, 6.6].forEach((x, i) => lamps.push([x, g0 + 8.35, H, 0xffc14d, i ? 'B' : 'A']));
   const ng = nm.geo(); ng.setAttribute('uv', new THREE.Float32BufferAttribute(nm.uv, 2));
   return { o: o.geo(), n: ng, lamps, tris: o.tris + nm.tris + lamps.length*12 };
 }
@@ -174,7 +188,7 @@ function buildPad(L, Y, gy){
     const ring = new THREE.RingGeometry(7.2, 7.8, n, 1).rotateX(-Math.PI/2).toNonIndexed();
     _m.makeTranslation(PAD.x, yp + 0.52, PAD.z); o.add(ring, _m, C.yel, 0);
     o.box(PAD.x - 1.6, yp + 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x + 1.6, yp + 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x, yp + 0.52, PAD.z, 2.6, 0.02, 0.7, C.white);
-    for (let i = 0; i < 8; i++){ const a = i/8*Math.PI*2; lamps.push([PAD.x + Math.cos(a)*9.2, yp + 0.62, PAD.z + Math.sin(a)*9.2]); }
+    for (let i = 0; i < 8; i++){ const a = i/8*Math.PI*2; lamps.push([PAD.x + Math.cos(a)*9.2, yp + 0.62, PAD.z + Math.sin(a)*9.2, 0x9bf5a5, 'S']); }
   }
   // 小屋：8×5 公尺，一面大玻璃朝停機坪，平屋頂出挑
   o.box(HUT.x, yh - 0.5, HUT.z, 9, 1.8, 6, C.con2);
@@ -191,9 +205,9 @@ function buildPad(L, Y, gy){
       const q = (x, z) => P3(x, gy(x, z) + 0.1, z);
       o.quad(q(x0 + nx, z0 + nz), q(x0 - nx, z0 - nz), q(x1 - nx, z1 - nz), q(x1 + nx, z1 + nz), C.pave); }
   };
-  walk(PAD.x - 9.5, PAD.z, VC.x + 22, VC.z, 4);        // 停機坪 → 遊客中心側門
-  walk(VC.x, VC.z - 15.4, FENCE.x, FENCE.half + 1.2, 5);   // 遊客中心正面 → 圍欄大門
-  walk(HUT.x, HUT.z - 3, PAD.x, PAD.z + 9.5, 3);       // 小屋 → 停機坪
+  for (const w of WALKS) walk(...w);   // 停機坪 → 遊客中心側門、遊客中心正面 → 圍欄大門、小屋 → 停機坪
+  // 路燈：近級有桿子（5 邊）加燈頭，中級細桿（4 邊）加燈頭，遠級不畫（光暈另外畫）
+  if (L < 2) for (const [x, z] of pathLights()){ const g = gy(x, z); o.cyl(x, g + (LAMPPOST - 0.2)/2, z, 0.08, LAMPPOST - 0.2, L ? 4 : 5, C.metD); lamps.push([x, g + LAMPPOST, z, 0xffd9a0, 'S']); }
   return { o: o.geo(), g: g.geo(), lamps, tris: o.tris + g.tris + lamps.length*12 };
 }
 function loftH(B, secs, sides, colFn){
@@ -250,15 +264,18 @@ function build(W, opt){
   const stats = { tris: {}, calls: 0 };
 
   /* ---------- 三級細節：每件建築一個物件，三級各一組網格，依距離只顯示一級 ---------- */
-  const objs = [];
+  const objs = [], lampSrc = [];   // lampSrc：近級的每盞燈（假光暈用）
   function addObj(key, name, build, at, center){
     const grp = new THREE.Group(); grp.position.set(at[0], at[1], at[2]); group.add(grp);
     const levels = [0, 1, 2].map(L => { const r = build(L), lg = new THREE.Group();
       if (r.o){ const m = new THREE.Mesh(r.o, M.solid); m.castShadow = L === 0; m.receiveShadow = true; lg.add(m); }
       if (r.g && r.g.attributes.position.count) lg.add(new THREE.Mesh(r.g, M.glass));
       if (r.n){ const m = new THREE.Mesh(r.n, M.mesh); m.castShadow = L === 0; lg.add(m); }
-      if (r.lamps && r.lamps.length){ const im = new THREE.InstancedMesh(BOXI, M.lamp, r.lamps.length); const c = col(key === 'pad' ? 0x9bf5a5 : 0xffc14d);
-        r.lamps.forEach(([x, y, z], i) => { _m.makeTranslation(x, y, z); im.setMatrixAt(i, _m); im.setColorAt(i, c); }); im.castShadow = false; lg.add(im); }
+      if (L === 0 && r.lamps) lampSrc.push(...r.lamps);
+      if (r.lamps && r.lamps.length) for (const k of ['A', 'B', 'S']){
+        const ls = r.lamps.filter(l => l[4] === k); if (!ls.length) continue;
+        const im = new THREE.InstancedMesh(BOXI, M['lamp' + k], ls.length);
+        ls.forEach(([x, y, z, hex], i) => { _m.makeTranslation(x, y, z); im.setMatrixAt(i, _m); im.setColorAt(i, col(hex)); }); im.castShadow = false; lg.add(im); }
       lg.visible = L === 0; grp.add(lg); return { g: lg, tris: r.tris };
     });
     levels.forEach((lv, i) => { if (lv.tris > BB.unit[key][i]) console.warn('[建築]', name, ['近', '中', '遠'][i], '級面數超過預算', lv.tris, '>', BB.unit[key][i]); });
@@ -268,6 +285,47 @@ function build(W, opt){
   addObj('vc', '遊客中心', L => buildVC(L), [VC.x, Y.vc, VC.z], [VC.x, Y.vc + 8, VC.z]);
   addObj('fence', '圍欄', L => buildFence(L, gy), [0, 0, 0], [FENCE.x, Y.p + 3, FENCE.z]);
   addObj('pad', '停機坪＋小屋', L => buildPad(L, Y, gy), [0, 0, 0], [PAD.x, Y.p + 2, PAD.z + 6]);
+
+  /* ---------- 夜間假光：不加真的光源。光暈＝1 個 Points（加法混合、不寫深度）；地面光斑＝1 個貼地薄片網格。白天整組 visible＝false，不佔繪製次數 ---------- */
+  const WARM = 0xffd9a0, fx = new THREE.Group(); fx.userData.cat = 'fx'; group.add(fx);
+  // 光暈清單：[x, y, z, 半徑(公尺), 顏色, 模式]；模式 0 恆亮、1／2 圍欄黃燈兩組交錯閃、3 停機坪綠燈慢慢呼吸
+  const GL = [];
+  for (const [x, y, z, hex, k] of lampSrc){
+    if (hex === 0x9bf5a5) GL.push([x, y, z, 1.9, hex, 3]);
+    else if (hex === WARM) GL.push([x, y, z, 2.8, hex, 0]);
+    else GL.push([x, y, z, Math.abs(z - FENCE.half) < 0.1 && Math.abs(x) < 8 ? 3.2 : 1.9, hex, k === 'A' ? 1 : 2]);
+  }
+  GL.push([25, Y.vc + 4.1, VC.z, 5.5, WARM, 0]);   // 入口雨遮底下
+  for (const x of [-12, 0, 12]) GL.push([x, Y.vc + 3.4, VC.z - 13.7, 4.2, WARM, 0]);   // 遊客中心正面（玻璃前）
+  // 地面光斑清單：[x, z, 半徑, 顏色, 亮度, 平台高度(沒有＝0)]
+  const GR = [[-12, 51.5, 8, WARM, 0.55], [0, 51.5, 8, WARM, 0.55], [12, 51.5, 8, WARM, 0.55], [25, 68, 9, WARM, 0.8], [0, FENCE.half - 3.5, 9, 0xffc14d, 0.7], [0, FENCE.half + 4, 8, 0xffc14d, 0.7], [PAD.x, PAD.z, 12.5, 0x9bf5a5, 0.6, Y.p + 0.62]];
+  for (const [x, z] of pathLights()) GR.push([x, z, 5.5, WARM, 0.6]);
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: { uI: { value: [0, 1, 1, 1] }, uScale: { value: 800 }, uSize: { value: 1 } },   // uI：夜晚程度、A 組、B 組、呼吸的亮度
+    vertexShader: `attribute vec3 aCol; attribute vec2 aInfo; uniform vec4 uI; uniform float uScale, uSize; varying vec3 vC;
+      void main(){ vec4 mv = modelViewMatrix*vec4(position, 1.0); float r = aInfo.x*uSize; mv.xyz -= normalize(mv.xyz)*r*0.9;   // 往鏡頭方向拉一點，才不會被燈自己的方塊擋住
+        float m = aInfo.y, k = m < 0.5 ? 1.0 : m < 1.5 ? uI.y : m < 2.5 ? uI.z : uI.w;
+        vC = aCol*k*uI.x; gl_Position = projectionMatrix*mv; gl_PointSize = clamp(2.0*r*uScale/max(1.0, -mv.z), 3.0, 150.0); }`,
+    fragmentShader: `varying vec3 vC; void main(){ float d = length(gl_PointCoord - 0.5)*2.0; float a = pow(max(1.0 - d, 0.0), 2.2)*0.85 + pow(max(1.0 - d*3.0, 0.0), 1.5);
+      gl_FragColor = vec4(vC*a, 1.0); }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  const glow = (() => { const p = [], c = [], inf = [];
+    for (const [x, y, z, r, hex, m] of GL){ p.push(x, y, z); const cc = col(hex); c.push(cc.r, cc.g, cc.b); inf.push(r, m); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aCol', new THREE.Float32BufferAttribute(c, 3)); g.setAttribute('aInfo', new THREE.Float32BufferAttribute(inf, 2)); g.computeBoundingSphere();
+    const m = new THREE.Points(g, glowMat); m.frustumCulled = false; return m; })();
+  fx.add(glow);
+  const poolTex = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, '#fff'); gr.addColorStop(0.35, '#999'); gr.addColorStop(0.7, '#2a2a2a'); gr.addColorStop(1, '#000'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(cv); })();
+  const poolMat = new THREE.MeshBasicMaterial({ map: poolTex, vertexColors: true, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const pools = (() => { const p = [], c = [], uv = [], N = 4;
+    for (const [x, z, r, hex, k, top] of GR){ const cc = col(hex), vy = (px, pz) => Math.max(gy(px, pz) + 0.28, top && Math.hypot(px - x, pz - z) < 10 ? top : 0);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++){
+        const q = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]].map(([a, b]) => { const px = x + (a/N*2 - 1)*r, pz = z + (b/N*2 - 1)*r; return [px, vy(px, pz), pz, a/N, b/N]; });
+        for (const t of [[0, 1, 2], [0, 2, 3]]) for (const v of t){ const w = q[v]; p.push(w[0], w[1], w[2]); c.push(cc.r*k, cc.g*k, cc.b*k); uv.push(w[3], w[4]); } } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, poolMat); m.frustumCulled = false; m.renderOrder = 2; return m; })();
+  fx.add(pools); fx.visible = false;
+  stats.tris.fx = [Math.round(pools.geometry.attributes.position.count/3)]; stats.glow = GL.length;
 
   // 風向袋：跟著風轉
   const sock = (() => { const g = new THREE.ConeGeometry(0.45, 2.4, 8, 1, true); g.rotateZ(Math.PI/2); g.translate(-1.2, 0, 0);
@@ -347,7 +405,16 @@ function build(W, opt){
   function update(camera, dt, minute, night, time){
     const D = BB.lod[eco ? 'eco' : 'hi'], cp = camera.position;
     M.glass.emissiveIntensity = night*0.9;
-    M.lamp.color.setScalar(lerp(0.55, Math.sin(time*Math.PI*2) > 0 ? 1.6 : 0.25, night));
+    // 圍欄黃燈：一亮一暗約 1 秒，兩組交錯（A 亮時 B 暗）；停機坪綠燈與路燈恆亮，綠燈慢慢呼吸
+    const sn = Math.sin(time*Math.PI*2), bA = 0.3 + 1.3*smooth(clamp(sn*2.5 + 0.5, 0, 1)), bB = 0.3 + 1.3*smooth(clamp(-sn*2.5 + 0.5, 0, 1)), br = 0.9 + 0.25*Math.sin(time*1.3);
+    M.lampA.color.setScalar(lerp(0.55, bA, night)); M.lampB.color.setScalar(lerp(0.55, bB, night)); M.lampS.color.setScalar(lerp(0.55, 1.15, night));
+    const on = night > 0.03; if (fx.visible !== on) fx.visible = on;
+    if (on){
+      const nv = smooth(clamp(night*1.15, 0, 1)), u = glowMat.uniforms;
+      u.uI.value = [nv, bA*0.8, bB*0.8, br]; u.uSize.value = eco ? 0.8 : 1;
+      u.uScale.value = camera.projectionMatrix.elements[5]*(opt && opt.px ? opt.px() : innerHeight*2)*0.5;
+      poolMat.color.setScalar(nv*0.9);
+    }
     fly(dt, minute);
     const sw = sock.rotation;
     sw.y = 0.8 + 0.25*Math.sin(time*0.7);
@@ -367,9 +434,24 @@ function build(W, opt){
     rect('圍欄', -31, 31, -31, 31); rect('遊客中心', -23, 31, 50, 84); rect('停機坪', PAD.x - 11, PAD.x + 11, PAD.z - 11, PAD.z + 11); rect('小屋', 48, 60, 81, 91); rect('走道', 0, 54, 31, 84);
     return { bad, rng, lift: Math.round(lift), floors: { vc: +Y.vc.toFixed(2), pad: +Y.p.toFixed(2), hut: +Y.h.toFixed(2) } };
   }
+  // 鏡頭站在建築上方時不能鑽進屋頂：回傳這個位置的屋頂高度（沒有建築＝很小的數字）
+  function roofAt(x, z){
+    const dx = x - A.x, dz = z - A.z; if (dx*dx + dz*dz > 14400) return -1e9;
+    const [lx, lz] = toL(x, z);
+    if (lx > -23 && lx < 23 && lz > 51 && lz < 85) return Y.vc + 16;
+    if (lx > 19.5 && lx < 31 && lz > 63 && lz < 73) return Y.vc + 5;
+    if (lx > 47 && lx < 61 && lz > 82 && lz < 90) return Y.h + 4.4;
+    return -1e9;
+  }
+  // 「看建築」的三個事先調好的鏡頭：遊客中心正面、圍欄大門、停機坪（都從背離森林、沒有樹的一側看；方向用入口區的本地座標算）
+  const VIEWS = [['遊客中心', VC.x, VC.z, -0.3, -1, 128, 0.38, 6], ['圍欄大門', 0, FENCE.half + 6, -0.94, 0.34, 70, 0.32, 4], ['停機坪', PAD.x - 6, PAD.z + 4, -0.2, -1, 80, 0.36, 3]];
+  function view(i){
+    const [nm, tx, tz, ox, oz, dist, pitch, lift] = VIEWS[((i % 3) + 3) % 3], w = toW(tx, tz);
+    return { name: nm, x: w[0], z: w[1], dist, pitch, lift, yaw: Math.atan2(ox*cs + oz*sn, -ox*sn + oz*cs) };
+  }
   const focus = k => { const q = k === 'pad' ? [PAD.x, PAD.z + 6, 55] : k === 'fence' ? [0, 0, 70] : k === 'entry' ? [20, 45, 110] : [VC.x, VC.z, 70], w = toW(q[0], q[1]); return { x: w[0], z: w[1], dist: q[2] }; };
   function dispose(){ group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-  return { group, inside, obs, update, check, focus, dispose, setEco: v => { eco = !!v; }, stats, site: S, toW, toL, get heli(){ return { visible: heli.visible, rpm, phase, lod: hLod }; }, flightAt };
+  return { group, inside, obs, update, check, focus, roofAt, view, dispose, setEco: v => { eco = !!v; }, stats, site: S, toW, toL, get heli(){ return { visible: heli.visible, rpm, phase, lod: hLod }; }, flightAt };
 }
 PK.buildings = { build, flightAt, PHASES };
 })();
