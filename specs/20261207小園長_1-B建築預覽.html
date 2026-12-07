@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>小園長 1-B 建築預覽</title>
+<style>
+/* VOICE: 工作用預覽，安靜、清楚，像遊戲裡的測試面板
+   IDEA: 公園入口區的工地監看畫面：大畫面是場景，角落是儀表
+   PICTURE: 全螢幕 3D：遊客中心、圍欄、停機坪、直升機起降
+   COLOUR/TYPE: 叢林綠與科技灰半透明面板、建築白字；系統字體
+   LAYOUT: 左上數字與時鐘、右上面數預算、底部按鈕列，直式手機優先 */
+:root{color-scheme:light dark;--pn:rgba(20,36,33,.8);--ink:#E3E1D4;--dim:#b9c2bd;--ok:#8fd19e;--bad:#ff8a73}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9fb8c4;font:14px/1.45 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;color:var(--ink)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+[hidden]{display:none!important}
+#app{position:fixed;inset:0;touch-action:none}
+#app canvas{display:block}
+.pn{position:fixed;background:var(--pn);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#hud{top:calc(env(safe-area-inset-top) + 10px);left:10px;padding:8px 11px;max-width:min(64vw,340px);pointer-events:none}
+#hud .t{font-weight:700;font-size:15px}
+#hud .l{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+#clock{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
+#fl{font-size:13px}
+#bud{top:calc(env(safe-area-inset-top) + 10px);right:10px;padding:6px 10px;max-width:min(94vw,360px);font-size:13px}
+#bud summary{cursor:pointer;min-height:30px;line-height:30px;font-weight:600}
+#bud table{border-collapse:collapse;margin:4px 0;width:100%;font-variant-numeric:tabular-nums}
+#bud td,#bud th{padding:3px 5px;text-align:right;white-space:nowrap}
+#bud th{color:var(--dim);font-weight:500}
+#bud td:first-child,#bud th:first-child{text-align:left}
+#bud p{margin:6px 0 2px;color:var(--dim);font-size:12.5px;max-width:320px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#bar{left:8px;right:8px;bottom:calc(env(safe-area-inset-bottom) + 8px);padding:7px;display:grid;gap:6px}
+.row{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center}
+.row::-webkit-scrollbar{display:none}
+.row .lb{flex:none;color:var(--dim);font-size:12.5px;padding:0 2px 0 4px}
+button{flex:none;min-height:40px;padding:0 12px;border-radius:9px;border:1px solid rgba(227,225,212,.25);background:rgba(83,107,121,.55);color:var(--ink);font:inherit;font-size:14px}
+button.on{background:#65A9A0;border-color:#65A9A0;color:#10231f;font-weight:700}
+button:focus-visible{outline:2px solid #E3E1D4;outline-offset:2px}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:#183C2D;color:var(--ink);font-size:16px;text-align:center;padding:24px;white-space:pre-wrap}
+</style>
+<div id="app"></div>
+<div id="load">載入 3D 場景中…</div>
+<div id="hud" class="pn">
+  <div class="t">小園長 · 1-B 建築預覽</div>
+  <div id="clock">--:--</div>
+  <div id="fl">直升機：待命</div>
+  <div class="l" id="st1">—</div>
+</div>
+<details id="bud" class="pn">
+  <summary>面數預算</summary>
+  <table id="budT"></table>
+  <p>每一件東西都有近、中、遠三種細節，依離鏡頭的距離自動切換。圍欄還沒有預算，表上是這次提議的數字。遊戲時間 1 小時＝真實 50 秒；白天每個整點起降一趟（07:00～18:00），夜裡不飛。三角龍和人只是比例參考。</p>
+</details>
+<div id="bar" class="pn">
+  <div class="row" id="rowV"><span class="lb">看</span></div>
+  <div class="row">
+    <span class="lb">時間</span>
+    <button data-t="-1" class="on">跟著時鐘</button><button data-t="720">正午</button><button data-t="1080">黃昏</button><button data-t="1290">夜</button>
+    <button id="bFly">立刻起降一次</button>
+  </div>
+  <div class="row">
+    <span class="lb">細節</span>
+    <button data-lod="-1" class="on">自動</button><button data-lod="0">近</button><button data-lod="1">中</button><button data-lod="2">遠</button>
+    <span class="lb">畫質</span>
+    <button data-q="hi" class="on">高</button><button data-q="eco">省電</button>
+  </div>
+</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.158.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+{
+const $ = id => document.getElementById(id);
+window.addEventListener('error', e => { $('load').hidden = false; $('load').textContent = '發生錯誤：\n' + e.message; });
+const V3 = THREE.Vector3;
+const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const smooth = t => t*t*(3-2*t);
+const lerp = (a, b, t) => a + (b - a)*t;
+const col = h => new THREE.Color(h);
+
+/* ================= 預算與距離（集中在這裡） ================= */
+const BUDGET = { vc: [6000, 2500, 500], fence: [3000, 1000, 250], pad: [2000, 800, 200], heli: [800, 300, 80] };
+const LODD = { hi: { bld: [140, 380], heli: [90, 260] }, eco: { bld: [90, 260], heli: [60, 180] } };
+const QS = { hi: { pr: Math.min(devicePixelRatio, 1.4), shadow: 2048, shExt: 70, grass: 3200 }, eco: { pr: 1, shadow: 1024, shExt: 50, grass: 1400 } };
+let qKey = 'hi', Q = QS.hi, forceLod = -1;
+
+/* ================= 場景配置（入口區：圍欄在平原背離森林一側，遊客中心與停機坪在朝森林一側） ================= */
+const FENCE = { x: 0, z: 0, half: 30 };
+const VC = { x: 0, z: 68 };              // 遊客中心中心點，正面朝圍欄（−z）
+const PAD = new V3(54, 0, 70);           // 停機坪中心
+const HUT = { x: 54, z: 86 };            // 航站小屋
+
+/* ================= 畫面 ================= */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Q.pr); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+$('app').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const FOG = col(0xcfdcdc);
+scene.fog = new THREE.Fog(FOG, 160, 600);
+const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.3, 2000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = 1.48; controls.minDistance = 4; controls.maxDistance = 420;
+const skyU = { top: { value: col(0x5d93c4) }, bot: { value: FOG.clone() } };
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1500, 24, 12), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyU,
+  vertexShader: 'varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: 'uniform vec3 top;uniform vec3 bot;varying vec3 vP;void main(){float h=clamp(vP.y*1.8+0.03,0.0,1.0);gl_FragColor=vec4(mix(bot,top,pow(h,0.75)),1.0);}' })));
+const hemi = new THREE.HemisphereLight(0xd6e8ff, 0x5a4e34, 1.0); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0d4, 2.6); sun.castShadow = true; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.05;
+scene.add(sun, sun.target);
+function setShadow(){ if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; } sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+  Object.assign(sun.shadow.camera, { left: -Q.shExt, right: Q.shExt, top: Q.shExt, bottom: -Q.shExt, near: 1, far: 400 }); sun.shadow.camera.updateProjectionMatrix(); }
+setShadow();
+
+/* ================= 幾何工具：頂點色合併網格（一種材質一次畫完） ================= */
+const RJ = mulberry32(77);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V3(), _v = new V3(), _c = new THREE.Color();
+const BOX = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+const CYL = {}; const cylG = (n, open) => CYL[n + (open ? 'o' : '')] = CYL[n + (open ? 'o' : '')] || new THREE.CylinderGeometry(1, 1, 1, n, 1, !!open).toNonIndexed();
+class VB {
+  constructor(){ this.p = []; this.c = []; }
+  add(g, m, color, jit = 0.05){
+    const pos = g.attributes.position; _c.set(color);
+    for (let i = 0; i < pos.count; i += 3){ const j = 1 + (RJ() - 0.5)*2*jit;
+      for (let q = 0; q < 3; q++){ _v.fromBufferAttribute(pos, i + q).applyMatrix4(m); this.p.push(_v.x, _v.y, _v.z); this.c.push(_c.r*j, _c.g*j, _c.b*j); } }
+  }
+  box(x, y, z, sx, sy, sz, color, ry = 0, rx = 0, rz = 0){ _m.compose(_v.set(x, y, z).clone(), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz)); this.add(BOX, _m, color); }
+  cyl(x, y, z, r, h, n, color, open = false){ _m.compose(new V3(x, y, z), _q.identity(), _s.set(r, h, r)); this.add(cylG(n, open), _m, color); }
+  rod(a, b, r, n, color){ const d = b.clone().sub(a), L = d.length(); _q.setFromUnitVectors(new V3(0, 1, 0), d.normalize()); _m.compose(a.clone().add(b).multiplyScalar(0.5), _q, _s.set(r, L, r)); this.add(cylG(n, true), _m, color); }
+  tri(a, b, c, color, jit = 0.04){ const j = 1 + (RJ() - 0.5)*2*jit; _c.set(color); for (const v of [a, b, c]){ this.p.push(v.x, v.y, v.z); this.c.push(_c.r*j, _c.g*j, _c.b*j); } }
+  quad(a, b, c, d, color, two = false){ this.tri(a, b, c, color); this.tri(a, c, d, color); if (two){ this.tri(a, c, b, color); this.tri(a, d, c, color); } }
+  geo(){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.computeVertexNormals(); g.computeBoundingSphere(); return g; }
+  get tris(){ return this.p.length/9; }
+}
+const P3 = (x, y, z) => new V3(x, y, z);
+
+/* 材質（每種一次繪製） */
+const M = {
+  solid: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.88 }),
+  glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide, emissive: 0xffc27a, emissiveIntensity: 0 }),
+  lamp: new THREE.MeshBasicMaterial({ color: 0x777777 }),   // 燈的顏色來自每盞燈自己（圍欄黃、停機坪綠），亮度用 color 調
+};
+// 圍欄鐵網：程式畫的網格貼圖（alphaTest，不用排序）
+const meshTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.strokeStyle = 'rgba(70,82,90,1)'; g.lineWidth = 3;
+  g.beginPath(); for (let i = -64; i < 128; i += 16){ g.moveTo(i, 0); g.lineTo(i + 64, 64); g.moveTo(i + 64, 0); g.lineTo(i, 64); } g.stroke();
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t; })();
+M.mesh = new THREE.MeshStandardMaterial({ map: meshTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.4, color: 0xb8c2c8 });
+
+/* 色票 */
+const C = { con: '#cdc7b8', con2: '#b4ae9f', conD: '#8f8a7e', wood: '#9a6640', woodD: '#74492c', met: '#536B79', metD: '#3c4c56', white: '#E3E1D4', glass: '#7f99a6', glassD: '#4d6470',
+  floor: '#d8cbb0', bone: '#e6dcc4', yel: '#D5A33D', blk: '#2b2b2b', pave: '#cfc7b4', green: '#4d7a3e', grass: '#6f8a45', teal: '#65A9A0' };
+
+/* ================= 遊客中心（約 40×25 公尺、兩層；正面玻璃朝圍欄、入口雨遮朝停機坪） ================= */
+function roofY(z){ return 12.3 + 3.2*smooth(clamp((14 - z)/31, 0, 1)); }   // 屋頂往正面（−z）挑高
+function buildVC(L){
+  const o = new VB(), g = new VB(), Lm = new VB();
+  // 基座與台階
+  o.box(0, 0.3, 0, 42, 0.6, 27, C.con2);
+  if (L < 2) for (let s = 0; s < 3; s++){ o.box(0, 0.1 + s*0.2, -13.9 - (2 - s)*0.45, 12, 0.2*(s + 1), 0.45 + 0.0, C.con); }
+  // 一樓：兩端牆、後牆、正面玻璃帷幕
+  o.box(-19.5, 3.1, 0, 1, 5, 25, C.con);
+  o.box(19.5, 3.1, -8, 1, 5, 9, C.con); o.box(19.5, 3.1, 8, 1, 5, 9, C.con);
+  o.box(0, 3.1, 12, 38, 5, 1, C.con);
+  g.quad(P3(-19, 0.6, -12.3), P3(19, 0.6, -12.3), P3(19, 5.6, -12.3), P3(-19, 5.6, -12.3), C.glass);
+  g.quad(P3(20.05, 0.6, -3.5), P3(20.05, 0.6, 3.5), P3(20.05, 4.4, 3.5), P3(20.05, 4.4, -3.5), C.glass);   // 入口玻璃門
+  g.quad(P3(-15, 2.2, 12.55), P3(15, 2.2, 12.55), P3(15, 4.2, 12.55), P3(-15, 4.2, 12.55), C.glassD);    // 後窗帶
+  const mStep = [2, 6, 0][L];
+  if (mStep){ for (let x = -19; x <= 19.01; x += mStep) o.box(x, 3.1, -12.35, 0.14, 5, 0.18, C.metD); o.box(0, 3.4, -12.35, 38, 0.14, 0.18, C.metD); }
+  // 二樓樓板（白色帶）
+  o.box(0, 5.9, 0, 40.4, 0.6, 25.4, C.white);
+  // 二樓：往後退出 6 公尺露台；木頭外牆、正面玻璃＋木格柵
+  o.box(-17, 8.45, 2.75, 0.6, 4.5, 18.5, C.wood); o.box(17, 8.45, 2.75, 0.6, 4.5, 18.5, C.wood);
+  o.box(0, 8.45, 12, 34, 4.5, 0.6, C.wood);
+  if (L < 2) g.quad(P3(-17, 6.2, -6.5), P3(17, 6.2, -6.5), P3(17, 10.7, -6.5), P3(-17, 10.7, -6.5), C.glass);
+  else o.quad(P3(-17, 6.2, -6.5), P3(17, 6.2, -6.5), P3(17, 10.7, -6.5), P3(-17, 10.7, -6.5), C.woodD);
+  const lStep = [0.7, 2.2, 0][L];
+  if (lStep) for (let x = -16.6; x <= 16.6; x += lStep) o.box(x, 8.45, -6.85, 0.16, 4.5, 0.3, C.wood);
+  if (L < 2) o.box(0, 10.85, 2.75, 34.6, 0.3, 19.1, C.white);
+  // 露台欄杆
+  if (L === 0){ g.quad(P3(-19.8, 6.2, -12.4), P3(19.8, 6.2, -12.4), P3(19.8, 7.3, -12.4), P3(-19.8, 7.3, -12.4), C.glass); o.box(0, 7.35, -12.4, 39.8, 0.1, 0.12, C.met); }
+  // 高側窗：二樓頂到屋頂之間的玻璃帶（後面、兩側）
+  if (L < 2){
+    g.quad(P3(-17, 10.7, 12.3), P3(17, 10.7, 12.3), P3(17, roofY(12.3) - 0.3, 12.3), P3(-17, roofY(12.3) - 0.3, 12.3), C.glassD);
+    for (const sx of [-17, 17]) g.quad(P3(sx, 10.7, 12.3), P3(sx, 10.7, -6.5), P3(sx, roofY(-6.5) - 0.3, -6.5), P3(sx, roofY(12.3) - 0.3, 12.3), C.glassD);
+  }
+  // 大屋頂：一片往正面挑高的弧形板（上面白、下面木頭）
+  const N = [14, 6, 2][L], z0 = -17, z1 = 14, x0 = -22, x1 = 22, th = 0.6;
+  for (let i = 0; i < N; i++){
+    const za = lerp(z0, z1, i/N), zb = lerp(z0, z1, (i + 1)/N), ya = roofY(za), yb = roofY(zb);
+    o.quad(P3(x0, ya, za), P3(x0, yb, zb), P3(x1, yb, zb), P3(x1, ya, za), C.white);                 // 上面
+    o.quad(P3(x0, ya - th, za), P3(x1, ya - th, za), P3(x1, yb - th, zb), P3(x0, yb - th, zb), C.wood);   // 下面
+    o.quad(P3(x0, ya - th, za), P3(x0, yb - th, zb), P3(x0, yb, zb), P3(x0, ya, za), C.white);        // 兩側
+    o.quad(P3(x1, ya, za), P3(x1, yb, zb), P3(x1, yb - th, zb), P3(x1, ya - th, za), C.white);
+  }
+  o.quad(P3(x0, roofY(z0) - th, z0), P3(x0, roofY(z0), z0), P3(x1, roofY(z0), z0), P3(x1, roofY(z0) - th, z0), C.white);
+  o.quad(P3(x0, roofY(z1), z1), P3(x0, roofY(z1) - th, z1), P3(x1, roofY(z1) - th, z1), P3(x1, roofY(z1), z1), C.white);
+  // 正面撐屋頂的 V 形鋼柱
+  if (L < 2) for (const x of [-15, -5, 5, 15]){ const b = P3(x, 0.6, -14.2); for (const dx of [-2, 2]) o.rod(b, P3(x + dx, roofY(-15.8) - th, -15.8), 0.22, L ? 4 : 7, C.met); }
+  // 入口雨遮（朝停機坪）
+  o.box(25, 4.6, 0, 10, 0.35, 8, C.white);
+  if (L < 2) for (const z of [-3.5, 3.5]) o.cyl(29.3, 2.6, z, 0.18, 4, L ? 5 : 8, C.met);
+  // 室內：地板、櫃台、柱子、一副原創的長頸龍骨架（隔著玻璃看得到）
+  if (L === 0){
+    o.box(0, 0.62, -3, 37, 0.04, 17, C.floor);
+    o.box(8, 1.15, 4, 7, 1.1, 1.4, C.woodD);
+    for (const x of [-10, 0, 10]) o.cyl(x, 3.1, 6, 0.35, 5, 8, C.white);
+    const sk = new V3(-7, 0.6, -4), bones = [];
+    for (let i = 0; i <= 26; i++){ const t = i/26, x = lerp(-4.8, 5.5, t), y = 2.2 + (t > 0.55 ? Math.pow((t - 0.55)/0.45, 1.6)*2.2 : 0) - (t < 0.3 ? (0.3 - t)*2.4 : 0);
+      bones.push(P3(sk.x + x, sk.y + y, sk.z)); o.box(sk.x + x, sk.y + y, sk.z, 0.34, 0.3, 0.3, C.bone); }
+    o.box(sk.x + 5.9, sk.y + 4.5, sk.z, 0.8, 0.38, 0.4, C.bone);
+    for (const [lx, lz] of [[-1.2, 0.6], [-1.2, -0.6], [1.6, 0.6], [1.6, -0.6]]) o.rod(P3(sk.x + lx, sk.y + 2.1, sk.z + lz*0.6), P3(sk.x + lx + 0.2, sk.y, sk.z + lz), 0.12, 4, C.bone);
+    for (let i = 0; i < 6; i++){ const x = -0.6 + i*0.5; o.rod(P3(sk.x + x, sk.y + 2.2, sk.z), P3(sk.x + x, sk.y + 1.3, sk.z + 0.75), 0.05, 3, C.bone); o.rod(P3(sk.x + x, sk.y + 2.2, sk.z), P3(sk.x + x, sk.y + 1.3, sk.z - 0.75), 0.05, 3, C.bone); }
+    // 門口的花台與長椅
+    for (const x of [-12, 12]){ o.box(x, 0.9, -15.2, 5, 0.6, 1.4, C.con); o.box(x, 1.4, -15.2, 4.6, 0.5, 1.1, C.green); }
+    for (const x of [-6, 6]) o.box(x, 1.05, -15.6, 2.4, 0.12, 0.6, C.wood);
+  }
+  return { o: o.geo(), g: g.geo(), tris: o.tris + g.tris };
+}
+
+/* ================= 圍欄（60×60 公尺：混凝土柱＋鋼梁＋鐵網，大門朝遊客中心，柱頂警示燈） ================= */
+function buildFence(L){
+  const o = new VB(), nm = new VB(), lamps = [], H = FENCE.half, step = [5, 10, 30][L];
+  const pts = [];
+  const side = (ax, az, bx, bz, gate) => { const len = Math.hypot(bx - ax, bz - az), n = Math.round(len/step);
+    for (let i = 0; i <= n; i++){ const t = i/n, x = lerp(ax, bx, t), z = lerp(az, bz, t); if (gate && Math.abs(x) < 6) continue; pts.push([x, z]); } };
+  side(-H, -H, H, -H); side(H, -H, H, H); side(H, H, -H, H, true); side(-H, H, -H, -H);
+  const uniq = []; for (const p of pts) if (!uniq.some(q => Math.abs(q[0] - p[0]) < 0.1 && Math.abs(q[1] - p[1]) < 0.1)) uniq.push(p);
+  for (const [x, z] of uniq){ o.box(x, 2.9, z, 0.7, 5.8, 0.7, C.con); if (L < 2) lamps.push([x, 5.96, z]); }
+  // 每一段：鋼梁＋鐵網
+  const seg = (ax, az, bx, bz) => { const len = Math.hypot(bx - ax, bz - az), ry = Math.atan2(bz - az, bx - ax);
+    const cx = (ax + bx)/2, cz = (az + bz)/2;
+    if (L === 0){ o.box(cx, 1.6, cz, len, 0.35, 0.2, C.met, -ry); o.box(cx, 4.6, cz, len, 0.35, 0.2, C.met, -ry); }
+    const u = len/3;   // 鐵網貼圖每 3 公尺重複
+    const a = P3(ax, 0.3, az), b = P3(bx, 0.3, bz), c2 = P3(bx, 5.6, bz), d = P3(ax, 5.6, az);
+    const i0 = nm.p.length/3;
+    nm.quad(a, b, c2, d, '#ffffff'); nm.uv = nm.uv || []; nm.uv.push(0, 0, u, 0, u, 1.8, 0, 0, u, 1.8, 0, 1.8);
+  };
+  const ring = [[-H, -H], [H, -H], [H, H], [6, H], null, [-6, H], [-H, H], [-H, -H]];
+  if (L < 2){ for (let i = 0; i < uniq.length; i++){ /* 依序連相鄰柱 */ } }
+  // 依邊連線（大門兩側斷開）
+  const edges = [[-H, -H, H, -H], [H, -H, H, H], [H, H, 6.5, H], [-6.5, H, -H, H], [-H, H, -H, -H]];
+  for (const [ax, az, bx, bz] of edges){ const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len/step));
+    if (L === 1) o.box((ax + bx)/2, 5.4, (az + bz)/2, len, 0.35, 0.25, C.met, -Math.atan2(bz - az, bx - ax));   // 中級：每邊一根整條鋼梁
+    for (let i = 0; i < n; i++){ const t0 = i/n, t1 = (i + 1)/n; seg(lerp(ax, bx, t0), lerp(az, bz, t0), lerp(ax, bx, t1), lerp(az, bz, t1)); } }
+  // 大門：兩座門塔、橫梁（黃黑警示條）、兩扇鋼門
+  o.box(-6.6, 4, H, 2.4, 8, 2.4, C.con); o.box(6.6, 4, H, 2.4, 8, 2.4, C.con);
+  o.box(0, 8.6, H, 15.6, 1.2, 2.2, C.con2);
+  if (L === 0) for (let i = 0; i < 10; i++) o.box(-6.75 + i*1.5, 8.6, H - 1.12, 1.5, 0.5, 0.06, i % 2 ? C.blk : C.yel);
+  for (const s of [-1, 1]){ const cx = s*2.75;
+    if (L < 2){ o.box(cx, 0.45, H, 5.3, 0.3, 0.25, C.metD); o.box(cx, 6.2, H, 5.3, 0.3, 0.25, C.metD); o.box(cx - s*2.55, 3.3, H, 0.3, 5.9, 0.25, C.metD); o.box(cx + s*2.55, 3.3, H, 0.3, 5.9, 0.25, C.metD);
+      if (L === 0) o.box(cx, 3.3, H, 0.22, 6.6, 0.2, C.metD, 0, 0, s*0.72); }
+    const a = P3(cx - 2.6, 0.6, H), b = P3(cx + 2.6, 0.6, H), c2 = P3(cx + 2.6, 6.05, H), d = P3(cx - 2.6, 6.05, H);
+    nm.quad(a, b, c2, d, '#ffffff'); nm.uv = nm.uv || []; nm.uv.push(0, 0, 1.7, 0, 1.7, 1.8, 0, 0, 1.7, 1.8, 0, 1.8);
+  }
+  if (L < 2) for (const x of [-6.6, 6.6]) lamps.push([x, 8.35, H]);
+  const ng = nm.geo(); ng.setAttribute('uv', new THREE.Float32BufferAttribute(nm.uv, 2));
+  return { o: o.geo(), n: ng, lamps, tris: o.tris + nm.tris + lamps.length*12 };
+}
+
+/* ================= 停機坪＋航站小屋＋風向袋 ================= */
+function buildPad(L){
+  const o = new VB(), g = new VB(), lamps = [], n = [32, 16, 8][L];
+  o.cyl(PAD.x, 0.25, PAD.z, 9.5, 0.5, n, C.con2);
+  if (L < 2){
+    const ring = new THREE.RingGeometry(7.2, 7.8, n, 1).rotateX(-Math.PI/2).toNonIndexed();
+    _m.makeTranslation(PAD.x, 0.52, PAD.z); o.add(ring, _m, C.yel, 0);
+    o.box(PAD.x - 1.6, 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x + 1.6, 0.52, PAD.z, 0.7, 0.02, 5, C.white); o.box(PAD.x, 0.52, PAD.z, 2.6, 0.02, 0.7, C.white);
+    for (let i = 0; i < 8; i++){ const a = i/8*Math.PI*2; lamps.push([PAD.x + Math.cos(a)*9.2, 0.62, PAD.z + Math.sin(a)*9.2]); }
+  }
+  // 小屋：8×5 公尺，一面大玻璃朝停機坪，平屋頂出挑
+  o.box(HUT.x, 0.2, HUT.z, 9, 0.4, 6, C.con2);
+  o.box(HUT.x, 1.9, HUT.z + 2.3, 8, 3, 0.4, C.con); o.box(HUT.x - 3.8, 1.9, HUT.z, 0.4, 3, 5, C.wood); o.box(HUT.x + 3.8, 1.9, HUT.z, 0.4, 3, 5, C.wood);
+  if (L < 2) g.quad(P3(HUT.x - 3.6, 0.4, HUT.z - 2.3), P3(HUT.x + 3.6, 0.4, HUT.z - 2.3), P3(HUT.x + 3.6, 3.4, HUT.z - 2.3), P3(HUT.x - 3.6, 3.4, HUT.z - 2.3), C.glass);
+  else o.box(HUT.x, 1.9, HUT.z - 2.3, 7.2, 3, 0.2, C.glassD);
+  o.box(HUT.x, 3.55, HUT.z - 0.4, 10, 0.3, 7.2, C.white);
+  // 風向袋的桿子（袋子另外做，會轉）
+  if (L < 2) o.cyl(PAD.x + 12, 3.2, PAD.z + 8, 0.08, 6.4, 5, C.white);
+  // 走道（地面上的鋪面，算在停機坪裡）
+  const walk = (ax, az, bx, bz, w) => { const d = new V3(bx - ax, 0, bz - az), nrm = new V3(-d.z, 0, d.x).normalize().multiplyScalar(w/2);
+    o.quad(P3(ax + nrm.x, 0.04, az + nrm.z), P3(ax - nrm.x, 0.04, az - nrm.z), P3(bx - nrm.x, 0.04, bz - nrm.z), P3(bx + nrm.x, 0.04, bz + nrm.z), C.pave); };
+  walk(PAD.x - 9.5, PAD.z, VC.x + 30, VC.z, 4);
+  walk(VC.x, VC.z - 15, FENCE.x, FENCE.half + 1.2, 5);
+  walk(HUT.x, HUT.z - 3, PAD.x, PAD.z + 9.5, 3);
+  return { o: o.geo(), g: g.geo(), lamps, tris: o.tris + g.tris + lamps.length*12 };
+}
+
+/* ================= 直升機（原創塗裝：建築白機身、研究青腰帶、科技灰腹部） ================= */
+function loftH(B, secs, sides, colFn){
+  const rings = [];
+  for (const [z, w, h, yo] of secs){ const r = []; for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; r.push([P3(Math.cos(a)*w, yo + Math.sin(a)*h, z), Math.sin(a), z]); } rings.push(r); }
+  for (let k = 0; k < rings.length - 1; k++) for (let j = 0; j < sides; j++){ const j1 = (j + 1) % sides, a = rings[k][j], b = rings[k][j1], c2 = rings[k+1][j1], d = rings[k+1][j];
+    const cc = colFn((a[1] + b[1])/2, (a[2] + d[2])/2); B.tri(a[0], d[0], c2[0], cc); B.tri(a[0], c2[0], b[0], cc); }
+  for (const [k, sg] of [[0, -1], [rings.length - 1, 1]]){ const r = rings[k], ctr = r.reduce((s, x) => s.add(x[0]), new V3()).multiplyScalar(1/sides);
+    for (let j = 0; j < sides; j++){ const j1 = (j + 1) % sides; const cc = colFn(r[j][1], r[j][2]); if (sg < 0) B.tri(ctr, r[j1][0], r[j][0], cc); else B.tri(ctr, r[j][0], r[j1][0], cc); } }
+}
+function buildHeli(L){
+  const b = new VB(), rot = new VB(), tr = new VB(), sides = [10, 6, 4][L];
+  const bodyCol = (sa, z) => { if (z > 0.7 && sa > -0.1) return '#1f2c35'; if (Math.abs(sa + 0.12) < 0.16) return C.teal; if (sa < -0.55) return C.met; return C.white; };
+  const secs = [[-2.3, 0.85, 0.9, 1.75], [-1.3, 1.05, 1.1, 1.8], [-0.1, 1.1, 1.15, 1.82], [1.1, 1.0, 1.0, 1.75], [1.9, 0.78, 0.78, 1.6], [2.55, 0.32, 0.36, 1.42]];
+  loftH(b, L === 2 ? [secs[0], secs[2], secs[5]] : L === 1 ? [secs[0], secs[2], secs[4], secs[5]] : secs, sides, bodyCol);
+  loftH(b, [[-7.4, 0.16, 0.18, 2.35], [-4.5, 0.3, 0.32, 2.1], [-2.0, 0.5, 0.5, 1.95]], Math.max(4, sides - 4), (sa) => sa < -0.4 ? C.met : C.white);
+  b.box(0, 3.0, -7.25, 0.12, 1.5, 1.0, C.white, 0, -0.3);                    // 垂直尾翼
+  if (L < 2) b.box(0, 2.3, -6.6, 2.2, 0.08, 0.5, C.white);                   // 水平尾翼
+  if (L < 2){ b.box(0, 2.95, -0.5, 1.25, 0.55, 2.6, C.white); b.cyl(0, 3.35, -0.2, 0.14, 0.5, 6, C.metD); }
+  // 起落架（滑橇）
+  if (L < 2) for (const s of [-1, 1]){ b.rod(P3(s*1.15, 0.08, -1.9), P3(s*1.15, 0.08, 1.7), 0.07, L ? 4 : 6, C.metD); if (L === 0) b.rod(P3(s*1.15, 0.08, 1.7), P3(s*1.15, 0.35, 2.15), 0.07, 6, C.metD);
+    if (L < 2) for (const z of [-1.1, 1.0]) b.rod(P3(s*1.15, 0.08, z), P3(s*0.7, 0.9, z), 0.05, L ? 3 : 5, C.metD); }
+  // 主旋翼（另外一個網格，會轉）：4 片槳葉
+  if (L < 2){ rot.cyl(0, 0, 0, 0.28, 0.25, 6, C.metD); for (let k = 0; k < 4; k++){ const a = k*Math.PI/2; rot.box(Math.cos(a)*2.85, 0.05, Math.sin(a)*2.85, 5.4, 0.05, 0.32, C.metD, -a); } }
+  else rot.box(0, 0, 0, 10.8, 0.05, 0.3, C.metD);
+  // 尾旋翼
+  if (L < 2) for (let k = 0; k < 2; k++) tr.box(0, Math.cos(k*Math.PI/2)*0.45, Math.sin(k*Math.PI/2)*0.45, 0.04, k ? 0.16 : 0.95, k ? 0.95 : 0.16, C.metD);
+  return { b: b.geo(), r: rot.geo(), t: tr.geo(), tris: b.tris + rot.tris + tr.tris };
+}
+
+/* ================= 比例參考：三角龍（用 1-A 原型的網格產生程式，只取外型、不動） ================= */
+const TRI = {
+  key: 'tri', name: '三角龍',
+  J: [[-4.3,1.25],[-3.4,1.6],[-2.5,1.92],[-1.6,2.18],[-0.8,2.33],[0,2.38],[1.15,2.42],[2.25,2.18],[2.95,1.98],[3.45,1.86]],
+  hip: 5, shoulder: 7,
+  prof: [[.1,.12,0],[.26,.3,0],[.42,.46,0],[.6,.62,-.03],[.8,.82,-.08],[1.06,.98,-.16],[1.14,1.08,-.32],[1.0,.98,-.3],[.6,.64,-.1],[.42,.48,-.02]],
+  flat: .82, stripe: 2.3,
+  legs: [
+    { at: 5, x:  .78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: 0 },
+    { at: 5, x: -.78, dy: -.3,  dz: -.05, l1: 1.0, l2: .85, fh: .25, r: [.42,.5,.33,.26,.33], knee:  1, off: .5 },
+    { at: 7, x:  .72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .25 },
+    { at: 7, x: -.72, dy: -.42, dz: .1,   l1: .85, l2: .75, fh: .2,  r: [.36,.39,.27,.22,.29], knee: -1, off: .75 },
+  ],
+  neck: [[8,.75]], headW: .3, tail: [4,3,2,1], bellyDrop: .2,
+  skull: [[-.35,.4,.42,.06],[.1,.46,.5,.02],[.6,.4,.44,-.08],[1.05,.3,.34,-.22],[1.45,.18,.24,-.36],[1.75,.08,.12,-.46],[1.85,.02,.03,-.5]],
+  beakZ: 1.25,
+  jawPivot: [0,-.28,.2], jaw: [[.15,.32,.15,-.36],[.7,.27,.13,-.48],[1.25,.16,.1,-.58],[1.6,.05,.05,-.62]],
+  horns: [{ b: [.24,.36,.45], d: [.13,.5,1], len: 1.05, r: .1 }, { b: [-.24,.36,.45], d: [-.13,.5,1], len: 1.05, r: .1 }, { b: [0,.02,1.3], d: [0,1,.45], len: .32, r: .09 }],
+  frill: { c: [0,.28,-.2], v: [0,.75,-.66], W: 1.05, H: 1.0, span: 1.85, sc: .08, th: .08 },
+  eye: [.38,.16,.62], eyeR: .075,
+  C: { back: col('#6f6b4e'), side: col('#958a64'), belly: col('#c4b48e'), leg: col('#7d7356'), foot: col('#5a5140'),
+       frill: col('#a88f62'), frillEdge: col('#63513a'), horn: col('#dcd1b2'), hornTip: col('#5e5444'), beak: col('#3b3832'), eye: col('#15110d') },
+  lods: [{ bs: 18, bm: 42, ls: 10, legS: [0,.5,1,1.5,2,2.5,3,3.5,4], h: 0 },
+         { bs: 10, bm: 20, ls: 6,  legS: [0,1,2,3,4], h: 1 },
+         { bs: 6,  bm: 10, ls: 4,  legS: [.6,2,4], h: 2 }],
+  walkV: 1.0, stride: 1.6, swingT: .3, duty: .68, lift: .22, turn: .9, bodyR: 1.6, lieDrop: 1.05, lieFootZ: .7,
+  grazeP: .95, restP: .3, camY: 1.8, camD: 17, rad: 6,
+};
+class Builder {
+  constructor(){ this.pos = []; this.col = []; this.si = []; this.sw = []; this.idx = []; }
+  v(p, c, si, sw){ this.pos.push(p.x, p.y, p.z); this.col.push(c.r, c.g, c.b); this.si.push(...si); this.sw.push(...sw); return this.pos.length/3 - 1; }
+  tri(a, b, c){ this.idx.push(a, b, c); }
+  P(i){ return new V3(this.pos[i*3], this.pos[i*3+1], this.pos[i*3+2]); }
+  triOut(a, b, c, dir){ const A = this.P(a); const n = this.P(b).sub(A).cross(this.P(c).sub(A)); if (n.dot(dir) >= 0) this.tri(a, b, c); else this.tri(a, c, b); }
+  geo(seed){
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    g.setIndex(this.idx);
+    const ng = g.toNonIndexed(); const c = ng.attributes.color; const R = mulberry32(seed);
+    for (let i = 0; i < c.count; i += 3){ const j = 0.94 + R()*0.12; for (let q = 0; q < 3; q++) c.setXYZ(i+q, c.getX(i+q)*j, c.getY(i+q)*j, c.getZ(i+q)*j); }
+    ng.computeVertexNormals(); ng.computeBoundingSphere();
+    return ng;
+  }
+}
+function packW(list){
+  const m = new Map(); for (const [b, w] of list) if (w > 1e-4) m.set(b, (m.get(b) || 0) + w);
+  const e = [...m].sort((a, b) => b[1] - a[1]).slice(0, 4); let s = 0; e.forEach(x => s += x[1]);
+  const si = [0,0,0,0], sw = [0,0,0,0]; e.forEach((x, k) => { si[k] = x[0]; sw[k] = x[1]/s; }); return [si, sw];
+}
+// 沿著一條鏈的權重：每段屬於一根骨頭，只在關節附近和隔壁的骨頭混合，彎曲才平順
+function chainW(s, n, own, band, endBone){
+  const i = Math.min(n-2, Math.max(0, Math.floor(s))), f = s - i, o = own(i);
+  if (f < band && i > 0){ const w = 0.5*(1 - f/band); return [[o, 1-w], [own(i-1), w]]; }
+  if (f > 1-band){ const ot = i < n-2 ? own(i+1) : endBone; if (ot != null){ const w = 0.5*(f-(1-band))/band; return [[o, 1-w], [ot, w]]; } }
+  return [[o, 1]];
+}
+function cr(a, b, c, d, t){ const t2 = t*t, t3 = t2*t; return 0.5*((2*b) + (-a+c)*t + (2*a-5*b+4*c-d)*t2 + (-a+3*b-3*c+d)*t3); }
+function sampleArr(arr, s){ const n = arr.length, i = Math.min(n-2, Math.max(0, Math.floor(s))), t = s - i; return cr(arr[Math.max(0, i-1)], arr[i], arr[i+1], arr[Math.min(n-1, i+2)], t); }
+// 放樣：一串截面（中心、半寬、半高）連成管子；方向用平行移動，不會扭轉
+function loft(B, secs, sides, wFn, cFn, capA, capB){
+  const n = secs.length, rings = []; let side = null; const tmpC = new THREE.Color();
+  for (let k = 0; k < n; k++){
+    const t = secs[Math.min(n-1, k+1)].c.clone().sub(secs[Math.max(0, k-1)].c).normalize();
+    if (!side){ const ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0); side = new V3().crossVectors(ref, t).normalize(); }
+    else side.sub(t.clone().multiplyScalar(side.dot(t))).normalize();
+    const up = new V3().crossVectors(t, side).normalize();
+    const S = secs[k], ring = [];
+    for (let j = 0; j < sides; j++){
+      const a = j/sides*Math.PI*2, ca = Math.cos(a), sa = Math.sin(a);
+      const p = S.c.clone().addScaledVector(side, ca*S.rw).addScaledVector(up, sa*S.rh*(sa < 0 ? S.flat : 1));
+      const [si, sw] = wFn(k, ca, sa); cFn(k, ca, sa, p, tmpC);
+      ring.push(B.v(p, tmpC, si, sw));
+    }
+    rings.push({ ring, t });
+  }
+  for (let k = 0; k < n-1; k++){ const r0 = rings[k].ring, r1 = rings[k+1].ring;
+    for (let j = 0; j < sides; j++){ const j1 = (j+1) % sides; B.tri(r0[j], r0[j1], r1[j]); B.tri(r0[j1], r1[j1], r1[j]); } }
+  const cap = (k, dir) => {
+    const [si, sw] = wFn(k, 0, 0); cFn(k, 0, 0, secs[k].c, tmpC);
+    const c = B.v(secs[k].c, tmpC, si, sw), r = rings[k].ring;
+    for (let j = 0; j < sides; j++) B.triOut(c, r[j], r[(j+1) % sides], dir);
+  };
+  if (capA) cap(0, rings[0].t.clone().negate());
+  if (capB) cap(n-1, rings[n-1].t.clone());
+}
+function cone(B, base, dir, len, r, sides, w, c0, c1){
+  const t = dir.clone().normalize(), ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  const sd = new V3().crossVectors(ref, t).normalize(), up = new V3().crossVectors(t, sd);
+  const ring = [];
+  for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; ring.push(B.v(base.clone().addScaledVector(sd, Math.cos(a)*r).addScaledVector(up, Math.sin(a)*r), c0, ...w)); }
+  const tip = B.v(base.clone().addScaledVector(t, len), c1, ...w);
+  for (let j = 0; j < sides; j++) B.tri(ring[j], ring[(j+1) % sides], tip);
+}
+function octa(B, c, r, w, color){
+  const ax = [new V3(r,0,0), new V3(-r,0,0), new V3(0,r,0), new V3(0,-r,0), new V3(0,0,r), new V3(0,0,-r)];
+  const id = ax.map(a => B.v(c.clone().add(a), color, ...w));
+  for (const x of [0,1]) for (const y of [2,3]) for (const z of [4,5]) B.triOut(id[x], id[y], id[z], ax[x].clone().add(ax[y]).add(ax[z]));
+}
+function bodyColor(sp, sa, p, o){
+  const C = sp.C;
+  if (sa < 0) o.copy(C.side).lerp(C.belly, Math.min(1, -sa*1.25)); else o.copy(C.side).lerp(C.back, Math.min(1, sa*1.1));
+  if (sa > 0.15){ const st = Math.sin(p.z*sp.stripe + Math.sin(p.z*0.9 + p.x*2)*1.2); if (st > 0.35) o.multiplyScalar(1 - 0.16*Math.min(1, (sa-0.15)*2)); }
+  o.multiplyScalar(1 + 0.05*Math.sin(p.x*5.1 + p.z*3.7)*Math.sin(p.z*4.3 - p.y*3.1));
+}
+
+/* 骨頭順序（網格和骨架共用）：脊椎 0..n-1、腹部 n、下顎 n+1、眼睛 n+2/n+3、四條腿各 3 根（大腿、小腿、腳掌） */
+function buildGeo(sp, L, seed){
+  const B = new Builder(), n = sp.J.length, hip = sp.hip;
+  const J = sp.J.map(([z, y]) => new V3(0, y, z));
+  const own = i => i >= hip ? i : i+1;
+  const bellyB = n, jawB = n+1, legB = k => n+4+k*3, hb = n-1;
+  // 身體與尾巴、脖子
+  const Jz = J.map(v => v.z), Jy = J.map(v => v.y), P0 = sp.prof.map(p => p[0]), P1 = sp.prof.map(p => p[1]), P2 = sp.prof.map(p => p[2]);
+  const sv = [], secs = [];
+  for (let k = 0; k < L.bm; k++){
+    const s = k/(L.bm-1)*(n-1); sv.push(s);
+    secs.push({ c: new V3(0, sampleArr(Jy, s) + sampleArr(P2, s), sampleArr(Jz, s)), rw: Math.max(.03, sampleArr(P0, s)), rh: Math.max(.03, sampleArr(P1, s)), flat: sp.flat });
+  }
+  loft(B, secs, L.bs, (k, ca, sa) => {
+    const s = sv[k], list = chainW(s, n, own, .35, hb).map(x => x.slice());
+    const bf = (s > hip && s < hip + 2.2) ? Math.sin((s - hip)/2.2*Math.PI) : 0;
+    if (bf > 0 && sa < 0){ const wb = 0.5*bf*(-sa); list.forEach(x => x[1] *= 1 - wb); list.push([bellyB, wb]); }
+    return packW(list);
+  }, (k, ca, sa, p, o) => bodyColor(sp, sa, p, o), true, true);
+  // 腿
+  sp.legs.forEach((lg, li) => {
+    const at = J[lg.at], sock = new V3(lg.x, at.y + lg.dy, at.z + lg.dz);
+    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, .08))];
+    const bones = [lg.at, legB(li), legB(li)+1, legB(li)+2];
+    const ss = L.legS;
+    const sec = ss.map(s => { const i = Math.min(3, Math.floor(s)), t = s - i, j = Math.min(4, i+1);
+      const r = lg.r[i] + (lg.r[j] - lg.r[i])*t; return { c: pts[i].clone().lerp(pts[j], t), rw: r*.92, rh: r, flat: 1 }; });
+    loft(B, sec, L.ls, k => packW(chainW(ss[k], 5, i => bones[i], .22, bones[3])), (k, ca, sa, p, o) => {
+      const s = ss[k]; o.copy(sp.C.side).lerp(sp.C.leg, Math.min(1, s/2)); if (s > 3) o.lerp(sp.C.foot, Math.min(1, (s-3)*1.5));
+      o.multiplyScalar(1 + 0.04*Math.sin(p.y*6 + ca*2));
+    }, false, true);
+  });
+  // 頭
+  const Hd = J[hb], hw = packW([[hb, 1]]);
+  const skI = sp.skull.map((_, i) => i).filter((i, _, a) => L.h === 0 || (L.h === 1 ? (i % 2 === 0 || i === a.length-1) : (i === 0 || i === a.length-1 || i === (a.length >> 1))));
+  loft(B, skI.map(i => { const r = sp.skull[i]; return { c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: .9 }; }), [12,8,5][L.h], () => hw,
+    (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.back, Math.max(0, sa)*0.7); const z = p.z - Hd.z; if (sp.beakZ && z > sp.beakZ) o.lerp(sp.C.beak, Math.min(1, (z - sp.beakZ)*2.5)); }, true, true);
+  if (L.h < 2){
+    const jw = packW([[jawB, 1]]);
+    loft(B, sp.jaw.map(r => ({ c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: 1 })), [8,5][L.h], () => jw,
+      (k, ca, sa, p, o) => { o.copy(sp.C.side).lerp(sp.C.belly, Math.max(0, -sa)*0.6); if (sp.beakZ && k >= 2) o.lerp(sp.C.beak, .7); }, false, true);
+  }
+  for (const h of sp.horns) cone(B, Hd.clone().add(new V3(...h.b)), new V3(...h.d), h.len, h.r, [8,5,3][L.h], hw, sp.C.horn, sp.C.hornTip);
+  if (sp.frill){
+    const F = sp.frill, K = [28,14,8][L.h];
+    const c = Hd.clone().add(new V3(...F.c)), U = new V3(1, 0, 0), Vv = new V3(...F.v).normalize(), N = new V3().crossVectors(U, Vv).normalize(), half = F.th/2;
+    const pts = [];
+    for (let j = 0; j <= K; j++){ const ph = -F.span + 2*F.span*j/K, k = 1 + ((L.h < 2 && j % 2) ? F.sc : 0);
+      pts.push(c.clone().addScaledVector(U, Math.sin(ph)*F.W*k).addScaledVector(Vv, Math.cos(ph)*F.H*k)); }
+    const cf = B.v(c.clone().addScaledVector(N, half), sp.C.frill, ...hw), cb = B.v(c.clone().addScaledVector(N, -half), sp.C.frill, ...hw);
+    const fr = pts.map(p => B.v(p.clone().addScaledVector(N, half), sp.C.frillEdge, ...hw));
+    const bk = pts.map(p => B.v(p.clone().addScaledVector(N, -half), sp.C.frillEdge, ...hw));
+    for (let j = 0; j < K; j++){
+      B.triOut(cf, fr[j], fr[j+1], N); B.triOut(cb, bk[j], bk[j+1], N.clone().negate());
+      const m = pts[j].clone().add(pts[j+1]).multiplyScalar(.5).sub(c);
+      B.triOut(fr[j], bk[j], bk[j+1], m); B.triOut(fr[j], bk[j+1], fr[j+1], m);
+    }
+  }
+  if (L.h < 2) [-1, 1].forEach((sg, e) => octa(B, Hd.clone().add(new V3(sg*sp.eye[0], sp.eye[1], sp.eye[2])), sp.eyeR, packW([[n+2+e, 1]]), sp.C.eye));
+  return B.geo(seed);
+}
+
+{
+  const tg = buildGeo(TRI, TRI.lods[0], 100), mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
+  for (const [x, z, yaw] of [[-8, -6, 0.6], [4, 4, 2.4], [10, -10, -0.9]]){ const m = new THREE.Mesh(tg, mat); m.position.set(x, 0, z); m.rotation.y = yaw; m.castShadow = true; scene.add(m); }
+}
+
+/* ================= 組裝：每件東西三種細節，依距離切換 ================= */
+const objs = [];
+function addObj(key, name, build, center, distKey, shadow = true){
+  const grp = new THREE.Group(); scene.add(grp);
+  const levels = [0, 1, 2].map(L => { const r = build(L), lg = new THREE.Group();
+    if (r.o){ const m = new THREE.Mesh(r.o, M.solid); m.castShadow = shadow && L === 0; m.receiveShadow = true; lg.add(m); }
+    if (r.g && r.g.attributes.position.count){ lg.add(new THREE.Mesh(r.g, M.glass)); }
+    if (r.n){ const m = new THREE.Mesh(r.n, M.mesh); m.castShadow = shadow && L === 0; lg.add(m); }
+    if (r.lamps && r.lamps.length){ const im = new THREE.InstancedMesh(BOXI, M.lamp, r.lamps.length); r.lamps.forEach(([x, y, z], i) => { _m.makeTranslation(x, y, z); im.setMatrixAt(i, _m); im.setColorAt(i, col(key === 'pad' ? 0x9bf5a5 : 0xffc14d)); }); lg.add(im); lg.userData.lamps = im; }
+    lg.visible = L === 0; grp.add(lg); return { g: lg, tris: r.tris, r };
+  });
+  levels.forEach((lv, i) => { if (lv.tris > BUDGET[key][i]) console.warn(name, ['近', '中', '遠'][i], '面數超過預算', lv.tris); });
+  const o = { key, name, grp, levels, center, distKey, lod: 0 }; objs.push(o); return o;
+}
+const BOXI = new THREE.BoxGeometry(0.42, 0.32, 0.42);
+const vcObj = addObj('vc', '遊客中心', L => buildVC(L), new V3(VC.x, 8, VC.z), 'bld');
+vcObj.grp.position.set(VC.x, 0, VC.z); vcObj.center = new V3(VC.x, 8, VC.z);
+const fenceObj = addObj('fence', '圍欄', L => buildFence(L), new V3(FENCE.x, 3, FENCE.z), 'bld');
+const padObj = addObj('pad', '停機坪＋小屋', L => buildPad(L), new V3(PAD.x, 2, PAD.z + 6), 'bld');
+// 風向袋：跟著風轉
+const sock = (() => { const g = new THREE.ConeGeometry(0.45, 2.4, 8, 1, true); g.rotateZ(Math.PI/2); g.translate(-1.2, 0, 0);
+  const c = []; const p = g.attributes.position; for (let i = 0; i < p.count; i++){ const band = Math.floor((-p.getX(i))/0.6) % 2; const cc = col(band ? 0xffffff : 0xe2622f); c.push(cc.r, cc.g, cc.b); }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.9 })); m.position.set(PAD.x + 12, 6.2, PAD.z + 8); scene.add(m); return m; })();
+// 直升機
+const heliLv = [0, 1, 2].map(L => buildHeli(L));
+const heli = new THREE.Group(); scene.add(heli);
+const heliParts = heliLv.map((r, L) => { const g = new THREE.Group(); const body = new THREE.Mesh(r.b, M.solid), rot = new THREE.Mesh(r.r, M.solid), tr = new THREE.Mesh(r.t, M.solid);
+  body.castShadow = rot.castShadow = L === 0; rot.position.set(0, 3.62, -0.2); tr.position.set(0.28, 2.62, -7.3); g.add(body, rot, tr); g.visible = L === 0; heli.add(g); return { g, rot, tr }; });
+const blur = new THREE.Mesh(new THREE.CircleGeometry(5.6, 32).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial({ color: 0x3a4248, transparent: true, opacity: 0, depthWrite: false }));
+blur.position.set(0, 3.66, -0.2); heli.add(blur);
+const heliObj = { key: 'heli', name: '直升機', levels: heliLv.map(r => ({ tris: r.tris })), lod: 0 };
+BUDGET.heli.forEach((b, i) => { if (heliLv[i].tris > b) console.warn('直升機', i, '面數超過預算', heliLv[i].tris); });
+
+/* ================= 地面、樹、草（草會被直升機的下洗氣流吹倒） ================= */
+{
+  const g = new THREE.PlaneGeometry(520, 520, 60, 60).rotateX(-Math.PI/2).toNonIndexed();
+  const p = g.attributes.position, cs = [], RG = mulberry32(5);
+  for (let i = 0; i < p.count; i += 3){ const x = p.getX(i), z = p.getZ(i), r = Math.hypot(x - 20, z - 40); const f = smooth(clamp((r - 130)/80, 0, 1));
+    const c0 = col(C.grass).lerp(col('#98905a'), 0.25 + 0.2*Math.sin(x*0.05)*Math.cos(z*0.04)).lerp(col('#416b45'), f); const j = 0.94 + RG()*0.12; for (let q = 0; q < 3; q++) cs.push(c0.r*j, c0.g*j, c0.b*j); }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cs, 3)); g.computeVertexNormals();
+  const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.97 })); ground.receiveShadow = true; ground.position.set(20, 0, 40); scene.add(ground);
+  // 森林（示意）
+  const R0 = mulberry32(8), T = [];
+  for (let k = 0; k < 900 && T.length < 160; k++){ const a = R0()*Math.PI*2, r = 150 + R0()*120, x = 20 + Math.cos(a)*r, z = 40 + Math.sin(a)*r; if (T.some(t => Math.hypot(t[0] - x, t[1] - z) < 7)) continue; T.push([x, z, 9 + R0()*8, 2.6 + R0()*1.8]); }
+  for (const [x, z] of [[-30, 70], [-34, 50], [32, 96], [78, 52]]) T.push([x, z, 8, 2.6]);
+  const tg = new THREE.CylinderGeometry(0.55, 1, 1, 6, 1, true); tg.translate(0, 0.5, 0);
+  const tm = new THREE.InstancedMesh(tg, new THREE.MeshStandardMaterial({ color: 0x6b5a45, flatShading: true }), T.length);
+  const cg = new THREE.IcosahedronGeometry(1, 0); const cm = new THREE.InstancedMesh(cg, new THREE.MeshStandardMaterial({ color: 0x3f6b3a, flatShading: true, roughness: 0.95 }), T.length);
+  const q = new THREE.Quaternion();
+  T.forEach(([x, z, h, r], i) => { q.setFromAxisAngle(new V3(0, 1, 0), R0()*6); _m.compose(new V3(x, -0.2, z), q, new V3(r*0.12, h, r*0.12)); tm.setMatrixAt(i, _m); _m.compose(new V3(x, h, z), q, new V3(r, r*0.8, r)); cm.setMatrixAt(i, _m); cm.setColorAt(i, new THREE.Color().setHSL(0.27 + R0()*0.05, 0.35, 0.3 + R0()*0.1)); });
+  tm.castShadow = cm.castShadow = true; scene.add(tm, cm);
+}
+const downwash = { value: new THREE.Vector4(0, 0, 0, 20) }, gTime = { value: 0 };
+const grass = (() => {
+  const w = 0.07, h = 0.55, P = [];
+  for (let k = 0; k < 3; k++){ const a = k*Math.PI/3, cx = Math.cos(a)*w, cz = Math.sin(a)*w; P.push(-cx, 0, -cz, cx, 0, cz, Math.sin(a)*0.08, h, -Math.cos(a)*0.08); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 1 });
+  mat.onBeforeCompile = sh => { sh.uniforms.uDW = downwash; sh.uniforms.uT = gTime;
+    sh.vertexShader = 'uniform vec4 uDW; uniform float uT;\n' + sh.vertexShader.replace('#include <project_vertex>', `
+      vec4 wp = instanceMatrix * vec4(transformed, 1.0);
+      float hgt = clamp(position.y/0.55, 0.0, 1.0);
+      vec2 dd = wp.xz - uDW.xy; float dist = length(dd);
+      float k = uDW.z * (1.0 - smoothstep(0.0, uDW.w, dist));
+      vec2 dir = dist > 0.01 ? dd/dist : vec2(1.0, 0.0);
+      wp.xz += dir * k * 0.42 * hgt * (0.8 + 0.2*sin(uT*23.0 + wp.x*3.0 + wp.z*2.0));
+      wp.y -= k * 0.22 * hgt;
+      wp.x += sin(uT*1.6 + wp.x*0.35 + wp.z*0.27) * 0.05 * hgt;
+      vec4 mvPosition = viewMatrix * modelMatrix * wp;
+      gl_Position = projectionMatrix * mvPosition;`); };
+  const N = QS.hi.grass, gm = new THREE.InstancedMesh(g, mat, N), RG = mulberry32(11), q = new THREE.Quaternion(), c = new THREE.Color();
+  let i = 0;
+  while (i < N){ let x, z;
+    if (i < N*0.45){ const a = RG()*6.283, r = 10 + Math.sqrt(RG())*24; x = PAD.x + Math.cos(a)*r; z = PAD.z + Math.sin(a)*r; }
+    else { x = -40 + RG()*130; z = -40 + RG()*150; }
+    if (Math.abs(x - VC.x) < 23 && Math.abs(z - VC.z) < 15) continue; if (Math.abs(x - HUT.x) < 6 && Math.abs(z - HUT.z) < 5) continue;
+    q.setFromAxisAngle(new V3(0, 1, 0), RG()*6.28); const s = 0.7 + RG()*0.9;
+    _m.compose(new V3(x, 0, z), q, new V3(s, s*(0.8 + RG()*0.6), s)); gm.setMatrixAt(i, _m); gm.setColorAt(i, c.setHSL(0.2 + RG()*0.07, 0.42, 0.33 + RG()*0.12)); i++; }
+  scene.add(gm); return gm;
+})();
+// 比例參考：人（約 1.7 公尺）
+{
+  const pv = new VB(), RP = mulberry32(3);
+  const people = [[27, 63], [28.5, 64], [26, 72], [3, 44], [4.5, 43.5], [-3, 42], [50, 82], [33, 69]];
+  for (const [x, z] of people){ const shirt = ['#c75b4a', '#4a79c7', '#e0b54a', '#5aa06a', '#8a6ab0'][Math.floor(RP()*5)];
+    pv.cyl(x, 0.45, z, 0.16, 0.9, 6, '#3d4650'); pv.cyl(x, 1.2, z, 0.22, 0.65, 6, shirt); pv.box(x, 1.66, z, 0.24, 0.26, 0.24, '#d8b08c'); }
+  const m = new THREE.Mesh(pv.geo(), M.solid); m.castShadow = true; scene.add(m);
+}
+
+/* ================= 直升機起降：每個遊戲整點一趟（07:00～18:00），夜裡不飛 ================= */
+const MIN_PER_SEC = 1.2;
+let clk = 9*60 + 58.8, fixedT = -1, flight = null;
+const dirIn = new V3(-0.55, 0, -0.84).normalize(), dirOut = new V3(0.93, 0, 0.37).normalize();
+const PHASES = [['進場', 14], ['下降', 6], ['停機', 12], ['起飛', 5], ['離場', 13]];
+const bez = (a, b, c, d, t, out) => { const u = 1 - t; return out.set(0, 0, 0).addScaledVector(a, u*u*u).addScaledVector(b, 3*u*u*t).addScaledVector(c, 3*u*t*t).addScaledVector(d, t*t*t); };
+const HOVER = 14, FAR = 330;
+const pathIn = [PAD.clone().addScaledVector(dirIn, FAR).setY(95), PAD.clone().addScaledVector(dirIn, 130).setY(48), PAD.clone().addScaledVector(dirIn, 32).setY(HOVER + 4), PAD.clone().setY(HOVER)];
+const pathOut = [PAD.clone().setY(12), PAD.clone().addScaledVector(dirOut, 30).setY(22), PAD.clone().addScaledVector(dirOut, 140).setY(60), PAD.clone().addScaledVector(dirOut, FAR).setY(110)];
+const padYaw = Math.atan2(-dirIn.x, -dirIn.z);
+const hp = new V3(), hp2 = new V3();
+let rpm = 0, rotA = 0, trA = 0;
+function startFlight(){ if (!flight) flight = { t: 0 }; }
+function flyUpdate(dt){
+  if (!flight){ heli.visible = false; rpm = 0; downwash.value.z = 0; return; }
+  flight.t += dt; let t = flight.t, ph = 0; while (ph < PHASES.length && t > PHASES[ph][1]){ t -= PHASES[ph][1]; ph++; }
+  if (ph >= PHASES.length){ flight = null; heli.visible = false; return; }
+  heli.visible = true; const u = t/PHASES[ph][1];
+  let yaw = padYaw, pitch = 0, roll = 0, rT = 1;
+  if (ph === 0){ const e = 1 - Math.pow(1 - u, 2.2); bez(...pathIn, e, hp); bez(...pathIn, Math.min(1, e + 0.02), hp2); const d = hp2.clone().sub(hp); yaw = d.lengthSq() > 1e-6 ? Math.atan2(d.x, d.z) : padYaw;
+    pitch = lerp(0.12, -0.2, smooth(clamp((u - 0.55)/0.45, 0, 1))); yaw = lerp(yaw, padYaw, smooth(clamp((u - 0.8)/0.2, 0, 1))); }
+  else if (ph === 1){ hp.copy(PAD).setY(HOVER*(1 - smooth(u))); pitch = -0.2*(1 - smooth(Math.min(1, u*2))); }
+  else if (ph === 2){ hp.copy(PAD); rT = u < 0.7 ? lerp(1, 0.45, smooth(Math.min(1, u/0.3))) : lerp(0.45, 1, smooth((u - 0.7)/0.3)); }
+  else if (ph === 3){ hp.copy(PAD).setY(12*smooth(u)); pitch = 0.05*u; rT = 1; }
+  else { const e = Math.pow(u, 1.6); bez(...pathOut, e, hp); bez(...pathOut, Math.min(1, e + 0.02), hp2); const d = hp2.clone().sub(hp); const yo = Math.atan2(d.x, d.z);
+    yaw = lerp(padYaw, yo, smooth(Math.min(1, u*2.5))); pitch = 0.14*smooth(Math.min(1, u*3)); }
+  if (ph === 2 && u < 0.05) rT = 1;
+  rpm += (rT - rpm)*Math.min(1, dt*1.2);
+  heli.position.copy(hp); heli.rotation.set(0, 0, 0); heli.rotateY(yaw); heli.rotateX(pitch); heli.rotateZ(roll);
+  rotA += dt*Math.PI*2*rpm*2.2; trA += dt*Math.PI*2*rpm*5;
+  for (const p of heliParts){ p.rot.rotation.y = rotA; p.tr.rotation.x = trA; }
+  blur.material.opacity = 0.22*smooth(clamp((rpm - 0.5)/0.4, 0, 1));
+  downwash.value.set(hp.x, hp.z, rpm*clamp(1 - hp.y/24, 0, 1), 20);
+  $('fl').textContent = '直升機：' + PHASES[ph][0];
+}
+
+/* ================= 光線：跟著遊戲時鐘，或固定正午／黃昏／夜 ================= */
+const SKY = [ // 分鐘, 天頂色, 地平線色, 太陽強度, 半球光, 太陽色
+  [0, 0x0b1a2e, 0x1b2a3a, 0.12, 0.22, 0x9fb4ff], [330, 0x0f2238, 0x2a3646, 0.15, 0.25, 0x9fb4ff], [390, 0x6f8fb2, 0xf0c49a, 1.2, 0.7, 0xffc08a],
+  [480, 0x5d93c4, 0xcfdcdc, 2.4, 0.95, 0xfff0d4], [960, 0x5d93c4, 0xcfdcdc, 2.4, 0.95, 0xfff0d4], [1050, 0x5a7fae, 0xf2b680, 1.6, 0.75, 0xffb070],
+  [1110, 0x2a3a5c, 0xc77a5a, 0.5, 0.4, 0xff8a5a], [1170, 0x0f2238, 0x2a3646, 0.15, 0.25, 0x9fb4ff], [1440, 0x0b1a2e, 0x1b2a3a, 0.12, 0.22, 0x9fb4ff]];
+let night = 0;
+function setLight(min){
+  let i = 0; while (i < SKY.length - 2 && SKY[i+1][0] <= min) i++;
+  const a = SKY[i], b = SKY[i+1], t = (min - a[0])/(b[0] - a[0]);
+  skyU.top.value.copy(col(a[1])).lerp(col(b[1]), t); skyU.bot.value.copy(col(a[2])).lerp(col(b[2]), t); scene.fog.color.copy(skyU.bot.value);
+  sun.intensity = lerp(a[3], b[3], t); hemi.intensity = lerp(a[4], b[4], t); sun.color.copy(col(a[5])).lerp(col(b[5]), t);
+  const ang = (min/1440)*Math.PI*2 - Math.PI/2, isDay = min > 360 && min < 1110;
+  SUN.set(Math.cos(ang)*70, Math.max(25, Math.abs(Math.sin(ang))*90), 40);
+  if (!isDay) SUN.set(-30, 70, 50);
+  night = clamp(1 - (sun.intensity - 0.15)/0.9, 0, 1);
+  renderer.toneMappingExposure = lerp(1.0, 1.35, night);
+}
+const SUN = new V3(40, 70, 30);
+
+/* ================= 介面 ================= */
+const VIEWS = [['全景', [-78, 62, -70], [22, 0, 44]], ['遊客中心', [-38, 15, 24], [0, 7, 66]], ['大門', [10, 6, 12], [0, 5, 31]], ['停機坪', [24, 10, 40], [54, 3, 70]], ['跟著直升機', null, null]];
+let followHeli = false;
+VIEWS.forEach(([name, pos, tgt], i) => { const b = document.createElement('button'); b.textContent = name; if (!i) b.classList.add('on');
+  b.onclick = () => { document.querySelectorAll('#rowV button').forEach(x => x.classList.toggle('on', x === b)); followHeli = !pos; if (pos){ camera.position.set(...pos); controls.target.set(...tgt); } else startFlight(); };
+  $('rowV').appendChild(b); });
+camera.position.set(...VIEWS[0][1]); controls.target.set(...VIEWS[0][2]);
+document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { fixedT = +b.dataset.t; document.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('on', x === b)); });
+document.querySelectorAll('[data-lod]').forEach(b => b.onclick = () => { forceLod = +b.dataset.lod; document.querySelectorAll('[data-lod]').forEach(x => x.classList.toggle('on', x === b)); });
+document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { qKey = b.dataset.q; Q = QS[qKey]; document.querySelectorAll('[data-q]').forEach(x => x.classList.toggle('on', x === b));
+  renderer.setPixelRatio(Q.pr); renderer.setSize(innerWidth, innerHeight); setShadow(); grass.count = Q.grass; });
+$('bFly').onclick = startFlight;
+{
+  const rows = [[vcObj, 'vc'], [fenceObj, 'fence'], [padObj, 'pad'], [heliObj, 'heli']].map(([o, k]) => `<tr><td>${o.name}${k === 'fence' ? '＊' : ''}</td>${o.levels.map((lv, i) => `<td class="${lv.tris <= BUDGET[k][i] ? 'ok' : 'bad'}">${lv.tris.toLocaleString()}<br><small>/ ${BUDGET[k][i].toLocaleString()}</small></td>`).join('')}</tr>`).join('');
+  $('budT').innerHTML = `<tr><th>三角形</th><th>近</th><th>中</th><th>遠</th></tr>${rows}`;
+}
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+/* ================= 主迴圈 ================= */
+let last = performance.now(), fN = 0, fT = last, blinkT = 0;
+const MIN_DT = isMobile ? 1/30 - 0.002 : 0;
+const hm = m => `${String(Math.floor(m/60) % 24).padStart(2, '0')}:${String(Math.floor(m % 60)).padStart(2, '0')}`;
+function frame(now){
+  requestAnimationFrame(frame);
+  const raw = (now - last)/1000; if (raw < MIN_DT) return; last = now;
+  const dt = Math.min(0.1, raw); gTime.value += dt; blinkT += dt;
+  const prev = clk; clk = (clk + dt*MIN_PER_SEC) % 1440;
+  const hour = Math.floor(clk/60); if (Math.floor(prev/60) !== hour && hour >= 7 && hour <= 18) startFlight();
+  flyUpdate(dt);
+  setLight(fixedT >= 0 ? fixedT : clk);
+  // 夜晚：室內暖光、圍欄黃燈閃、停機坪燈
+  M.glass.emissiveIntensity = night*0.9; M.lamp.color.setScalar(lerp(0.55, Math.sin(blinkT*Math.PI*2) > 0 ? 1.6 : 0.25, night));
+  // 風向袋：跟著風（直升機近時被吹）
+  sock.rotation.y = 0.8 + 0.25*Math.sin(gTime.value*0.7) + (downwash.value.z > 0.05 ? Math.atan2(sock.position.x - downwash.value.x, sock.position.z - downwash.value.y) - 0.8 : 0)*downwash.value.z;
+  // 細節級別
+  const D = LODD[qKey];
+  for (const o of objs){ const d = camera.position.distanceTo(o.center), th = D[o.distKey]; let l = forceLod >= 0 ? forceLod : (d < th[0] ? 0 : d < th[1] ? 1 : 2); if (l !== o.lod){ o.levels.forEach((lv, i) => lv.g.visible = i === l); o.lod = l; } }
+  { const d = camera.position.distanceTo(heli.position), th = D.heli; const l = forceLod >= 0 ? forceLod : (d < th[0] ? 0 : d < th[1] ? 1 : 2); heliObj.lod = l; heliParts.forEach((p, i) => p.g.visible = i === l); blur.visible = l < 2; }
+  if (followHeli && heli.visible){ const d = heli.position.clone().sub(controls.target); controls.target.add(d); camera.position.add(d); }
+  controls.update();
+  if (camera.position.y < 1.5) camera.position.y = 1.5;
+  sun.target.position.copy(controls.target); sun.position.copy(controls.target).add(SUN);
+  renderer.render(scene, camera);
+  fN++;
+  if (now - fT > 500){
+    const inf = renderer.info.render;
+    $('st1').textContent = `${Math.round(fN*1000/(now - fT))} fps · 全畫面 ${(inf.triangles/10000).toFixed(1)} 萬三角形 · ${inf.calls} 次繪製`;
+    fN = 0; fT = now;
+  }
+  $('clock').textContent = (fixedT >= 0 ? '畫面固定 ' + hm(fixedT) + '（時鐘 ' + hm(clk) + '）' : '遊戲時間 ' + hm(clk));
+  if (!flight) $('fl').textContent = (clk >= 18*60 + 1 || clk < 7*60 - 1) ? '直升機：夜裡停飛（07:00 再開始）' : `直升機：待命，下一趟 ${hm((Math.floor(clk/60) + 1)*60)}`;
+}
+$('load').hidden = true;
+requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+}
+</script>
+</body>
+</html>
