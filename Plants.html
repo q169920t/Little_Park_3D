@@ -346,7 +346,12 @@ function build(W, opt){
       if (k !== 'reed' && k !== 'weed'){   // 岸邊不落水（景觀改造第 3 步）：位置加上植物半徑的四個點，任何一點在水裡就不種（水生植物除外）
         const rad = Math.min(2, 0.35 + 0.25 * s), sv = [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl];
         let wet = false;
-        for (let q = 0; q < 4 && !wet; q++) if (at(c, x + (q < 2 ? (q ? rad : -rad) : 0), z + (q >= 2 ? (q > 2 ? rad : -rad) : 0)).wt) wet = true;
+        if (at(c, x, z).wd < 9){   // 離水近才逐點精確查（5 公尺格在河邊太粗）；遠的不用查
+          for (let q = 0; q < 5 && !wet; q++){
+            const px = x + (q === 1 ? rad : q === 2 ? -rad : 0), pz = z + (q === 3 ? rad : q === 4 ? -rad : 0), w = W.waterAt(px, pz);
+            if (w.t && w.lv > W.hAt(px, pz) + 0.02) wet = true;
+          }
+        }
         [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl] = sv;   // at() 共用同一個物件，還給呼叫端原本的值
         if (wet) return;
       }

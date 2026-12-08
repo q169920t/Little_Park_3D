@@ -349,6 +349,11 @@ function build(seed){
       for (let n = 0; n < 6000; n++){
         if (net[k]){ cells.push(k); join = true; break; }
         net[k] = id + 1; cells.push(k);
+        if (n > 0){   // 旁邊（含斜角）已經有別條河、而且比自己大：直接併進去，不讓兩條河貼著並排各流各的
+          const ki = k % N, kj = (k - ki) / N; let nb = -1;
+          for (let q = 0; q < 8; q++){ const ni = ki + DX[q], nj = kj + DZ[q]; if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue; const m = nj * N + ni; if (net[m] && net[m] !== id + 1 && A[m] > A[k] && (nb < 0 || A[m] > A[nb])) nb = m; }
+          if (nb >= 0){ par[k] = nb; cells.push(nb); join = true; break; }
+        }
         const p = par[k]; if (p < 0) break; k = p;
       }
       return { cells, join, id };
@@ -382,12 +387,13 @@ function build(seed){
       for (const k of t.cells){ if (lkC[k] >= 0){ if (cur.length){ cur.push(k); runs.push(cur); cur = []; } } else cur.push(k); }
       if (cur.length) runs.push(cur);
       runs.forEach((run, ri) => {
+        const se = run.findIndex(k => lvC[k] <= -0.2); if (se >= 0 && se < run.length - 1) run = run.slice(0, se + 1);   // 到海平面就收尾（出海口之後的淺灘不畫，河床才不會往上翹）
         if (run.length < 6) return;
         let X = run.map(xOf), Zs = run.map(zOf);
         for (let it = 0; it < 3; it++){ const X2 = X.slice(), Z2 = Zs.slice(); for (let i = 1; i < run.length - 1; i++){ X2[i] = (X[i - 1] + 2 * X[i] + X[i + 1]) / 4; Z2[i] = (Zs[i - 1] + 2 * Zs[i] + Zs[i + 1]) / 4; } X = X2; Zs = Z2; }
         const pts = run.map((k, i) => { const w = Math.min(11, 2.5 + 0.11 * Math.sqrt(A[k])); return { x: X[i], z: Zs[i], lv: Math.max(lvC[k], -0.25), w, wh: lerp(w + 7, 62, canC[k]) }; });
         
-        if (!t.join && ri === runs.length - 1 && lkC[run[run.length - 1]] < 0){
+        if (!t.join && ri === runs.length - 1 && lkC[run[run.length - 1]] < 0 || lvC[run[run.length - 1]] <= -0.2){
           const n = pts.length, e = pts[n - 1], q = pts[n - 2], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
           pts.push({ x: e.x + dx / l * 20, z: e.z + dz / l * 20, lv: -0.25, w: e.w, wh: e.wh });
         }
