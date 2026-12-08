@@ -38,7 +38,7 @@ function checkIsland(seed){
   f.rivers.forEach((pts, ri) => {
     for (let k = 1; k < pts.length; k++) if (pts[k].lv > pts[k - 1].lv + 1e-6) riseBad++;
     const bed = pts.map(p => W.hAt(p.x, p.z));
-    for (let k = 10; k < bed.length; k++){ const rise = bed[k] - bed[k - 10]; if (rise > maxRise) maxRise = rise; if (rise > C.riverRiseTol) riseBad++; }
+    for (let k = 10; k < bed.length; k++){ const rise = bed[k] - bed[k - 10]; if (pts[k].lv <= -0.2) continue; if (rise > maxRise) maxRise = rise; if (rise > C.riverRiseTol) riseBad++; }   // 已到海平面的點（出海口）不算
     const e = pts[pts.length - 1], eh = W.hAt(e.x, e.z), wt = W.waterAt(e.x, e.z).t;
     if (eh > C.riverEndMaxH && wt !== 1 && wt !== 2 && wt !== 3) endBad++;   // 2＝流進另一條河（支流匯合）
     for (let k = 10; k < pts.length; k += 1) if (pts[k].w < pts[k - 10].w - C.riverNarrowTol) narrowBad++;

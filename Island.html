@@ -344,14 +344,15 @@ function build(seed){
     for (let n = no - 1; n >= 0; n--){ const c = order[n], p = par[c]; if (p >= 0) A[p] += A[c]; }
     // 挑源頭、順著流向走
     const net = new Uint8Array(NN), traces = [];
+    const J2X = [], J2Z = []; for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) if (a || b){ J2X.push(a); J2Z.push(b); }
     const trace = (k0, id) => {
       const cells = []; let k = k0, join = false;
       for (let n = 0; n < 6000; n++){
         if (net[k]){ cells.push(k); join = true; break; }
         net[k] = id + 1; cells.push(k);
-        if (n > 0){   // 旁邊（含斜角）已經有別條河、而且比自己大：直接併進去，不讓兩條河貼著並排各流各的
+        if (n > 0){   // 旁邊 2 格內已經有別條河、而且比自己大：直接併進去，不讓兩條河貼著並排各流各的
           const ki = k % N, kj = (k - ki) / N; let nb = -1;
-          for (let q = 0; q < 8; q++){ const ni = ki + DX[q], nj = kj + DZ[q]; if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue; const m = nj * N + ni; if (net[m] && net[m] !== id + 1 && A[m] > A[k] && (nb < 0 || A[m] > A[nb])) nb = m; }
+          for (let q = 0; q < 24; q++){ const ni = ki + J2X[q], nj = kj + J2Z[q]; if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue; const m = nj * N + ni; if (net[m] && net[m] !== id + 1 && A[m] > A[k] && (nb < 0 || A[m] > A[nb])) nb = m; }
           if (nb >= 0){ par[k] = nb; cells.push(nb); join = true; break; }
         }
         const p = par[k]; if (p < 0) break; k = p;
