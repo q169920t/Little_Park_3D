@@ -422,7 +422,7 @@ function build(seed){
         if (run.length < 6) return;
         let X = run.map(xOf), Zs = run.map(zOf);
         for (let it = 0; it < 3; it++){ const X2 = X.slice(), Z2 = Zs.slice(); for (let i = 1; i < run.length - 1; i++){ X2[i] = (X[i - 1] + 2 * X[i] + X[i + 1]) / 4; Z2[i] = (Zs[i - 1] + 2 * Zs[i] + Zs[i + 1]) / 4; } X = X2; Zs = Z2; }
-        const pts = run.map((k, i) => { const w = Math.min(11, 2.5 + 0.11 * Math.sqrt(A[k])); return { x: X[i], z: Zs[i], lv: Math.max(lvC[k], -0.25), w, wh: lerp(Math.max(w + 7, 2.2 * w + 4), 62, canC[k]) }; });
+        const pts = run.map((k, i) => { const w = Math.min(11, 4.5 + 0.09 * Math.sqrt(A[k])); return { x: X[i], z: Zs[i], lv: Math.max(lvC[k], -0.25), w, wh: lerp(Math.max(w + 7, 2.2 * w + 4), 62, canC[k]) }; });
         
         if (!t.join && ri === runs.length - 1 && lkC[run[run.length - 1]] < 0 || lvC[run[run.length - 1]] <= -0.2){
           const n = pts.length, e = pts[n - 1], q = pts[n - 2], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
@@ -455,7 +455,7 @@ function build(seed){
     _rw = RW[k] * w00 + RW[k + 1] * w10 + RW[k + CNV] * w01 + RW[k + CNV + 1] * w11;
     _rwh = RWH[k] * w00 + RWH[k + 1] * w10 + RWH[k + CNV] * w01 + RWH[k + CNV + 1] * w11;
     _rlv = RLV[k] * w00 + RLV[k + 1] * w10 + RLV[k + CNV] * w01 + RLV[k + CNV + 1] * w11;
-    if (_rd < 60) _rd = Math.max(0, _rd + 1.6 * Math.min(1, _rw / 4) * nB(x * 0.11 + 3, z * 0.11 + 3));   // 岸線不是死板的直線
+    if (_rd < 60) _rd = Math.max(0, _rd + 1.6 * Math.min(1, _rw / 4) * Math.min(1, _rd / Math.max(_rw, 1)) * nB(x * 0.11 + 3, z * 0.11 + 3));   // 岸線不是死板的直線
     return _rd;
   }
   function F(x, z){
@@ -472,7 +472,7 @@ function build(seed){
     const rd = riverAt(x, z);
     if (rd < _rwh){   // 河道剖面：水裡是圓弧形的河床、岸線剛好落在水面高度、再往外慢慢爬到原本地面（峽谷谷壁陡一點）
       const D = 1.0 + 0.4 * _rw / 6;
-      if (rd < _rw){ const q = rd / _rw; h = Math.min(h, _rlv - D * (1 - q * q)); }
+      if (rd < _rw){ const q = Math.max(0, (rd / _rw - 0.5) * 2); h = Math.min(h, _rlv - D * (1 - q * q)); }   // 中間一半是平的河底（粗略圖的距離有誤差，不讓它影響河底高度）
       else h = Math.min(h, lerp(_rlv, h, sstep(_rw, _rw + (_rwh > 40 ? 0.4 : 0.8) * (_rwh - _rw), rd)));
     }
     if (EDITS.size){ const e = EDITS.get(Math.floor((x + HALF) / 80) * 4096 + Math.floor((z + HALF) / 80)); if (e) h += e(x, z); }
