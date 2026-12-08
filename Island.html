@@ -130,7 +130,7 @@ function build(seed){
   // R＝海岸輪廓；其餘各類：islets 小島、ridge 山脈、volc 活火山、dead 死火山、plat 台地、wet 濕地、grass 草原、plain 平原、lake 湖、river 河
   const RR = {}; for (const nm of ['islets', 'ridge', 'volc', 'dead', 'plat', 'wet', 'grass', 'plain', 'lake', 'river']){ let h = 0x811C9DC5; for (const ch of nm) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); RR[nm] = rng((seed ^ h) >>> 0); }
   let RP = R;   // place() 現在用哪一條流（每次呼叫前先指定）
-  const angD = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+  const angD = (a, b) => { const d = a - b; return d - 6.283185307179586 * Math.round(d / 6.283185307179586); };   // 角度差（-π～π）；比 atan2(sin,cos) 快很多，生成時最熱的一條
   const pol = (a, r) => ({ x: Math.cos(a) * r, z: Math.sin(a) * r });
   const ph = R() * 6.283, off0 = R() * 50, off1 = R() * 50;
 
@@ -306,18 +306,19 @@ function build(seed){
     const N = CNV, NN = N * N, RV = RR.river, P = ridge.pts;
     const kOf = (x, z) => clamp(Math.round((z + HALF) / CS), 0, N - 1) * N + clamp(Math.round((x + HALF) / CS), 0, N - 1);
     const xOf = k => -HALF + (k % N) * CS, zOf = k => -HALF + Math.floor(k / N) * CS;
-    // 流向用的地面：平原墊高當分水嶺（河不穿過建築平原與入口區）
-    const Z = new Float64Array(NN); for (let k = 0; k < NN; k++) Z[k] = CH[k];
-    for (const p of plains){
-      const m = p.r1 + 14, i0 = Math.max(0, Math.floor((p.x - m + HALF) / CS)), i1 = Math.min(N - 1, Math.ceil((p.x + m + HALF) / CS)), j0 = Math.max(0, Math.floor((p.z - m + HALF) / CS)), j1 = Math.min(N - 1, Math.ceil((p.z + m + HALF) / CS));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++){ const d = Math.hypot(-HALF + i * CS - p.x, -HALF + j * CS - p.z); if (d < m) Z[j * N + i] += 10 * (1 - sstep(p.r0, m, d)); }
-    }
     // 第一條河：從離台地最近的山峰往台地走，穿過台地往海的方向出去
     let pk = P[0], bd = 1e9; for (const p of P){ const d = Math.hypot(p.x - T.x, p.z - T.z); if (d < bd){ bd = d; pk = p; } }
     const dp = Math.hypot(pk.x - T.x, pk.z - T.z) || 1, ux = (pk.x - T.x) / dp, uz = (pk.z - T.z) / dp, ta = Math.atan2(T.z, T.x);
     let ex = Math.cos(ta), ez = Math.sin(ta); if (ex * ux + ez * uz > 0.3){ ex = -ux; ez = -uz; }
     const SRC = { x: T.x + ux * Math.min(dp, 380), z: T.z + uz * Math.min(dp, 380) }, EXIT = { x: T.x + ex * 340, z: T.z + ez * 340 };
     const cor = [SRC, { x: T.x, z: T.z }, EXIT];
+    const buildZ = () => {
+    // 流向用的地面：平原墊高當分水嶺（河不穿過建築平原與入口區）
+    const Z = new Float64Array(NN); for (let k = 0; k < NN; k++) Z[k] = CH[k];
+    for (const p of plains){
+      const m = p.r1 + 14, i0 = Math.max(0, Math.floor((p.x - m + HALF) / CS)), i1 = Math.min(N - 1, Math.ceil((p.x + m + HALF) / CS)), j0 = Math.max(0, Math.floor((p.z - m + HALF) / CS)), j1 = Math.min(N - 1, Math.ceil((p.z + m + HALF) / CS));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++){ const d = Math.hypot(-HALF + i * CS - p.x, -HALF + j * CS - p.z); if (d < m) Z[j * N + i] += 10 * (1 - sstep(p.r0, m, d)); }
+    }
     for (let s = 0; s < 2; s++){
       const a = cor[s], b = cor[s + 1], vx = b.x - a.x, vz = b.z - a.z, l2 = vx * vx + vz * vz, m = 60;
       const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - m + HALF) / CS)), i1 = Math.min(N - 1, Math.ceil((Math.max(a.x, b.x) + m + HALF) / CS)), j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - m + HALF) / CS)), j1 = Math.min(N - 1, Math.ceil((Math.max(a.z, b.z) + m + HALF) / CS));
@@ -326,13 +327,16 @@ function build(seed){
         if (d < m) Z[j * N + i] -= 10 * (1 - sstep(8, m, d));
       }
     }
+      return Z;
+    };
+    const DX = [1, -1, 0, 0, 1, 1, -1, -1], DZ = [0, 0, 1, -1, 1, -1, 1, -1], EPS = 0.002;
+    const flood = Z => {
     // 填窪（priority-flood，Barnes 2014）：海是出口；每格記下「從哪一格流過來發現它」＝它的下游
-    const Zf = new Float64Array(NN), par = new Int32Array(NN).fill(-1), seen = new Uint8Array(NN), order = new Int32Array(NN), hp = new Int32Array(NN); let hn = 0, no = 0;
+      const Zf = new Float64Array(NN), par = new Int32Array(NN).fill(-1), seen = new Uint8Array(NN), order = new Int32Array(NN), hp = new Int32Array(NN); let hn = 0, no = 0;
     const hpush = k => { let i = hn++; while (i > 0){ const p = (i - 1) >> 1; if (Zf[hp[p]] <= Zf[k]) break; hp[i] = hp[p]; i = p; } hp[i] = k; };
     const hpop = () => { const top = hp[0], k = hp[--hn]; let i = 0; for (;;){ let c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && Zf[hp[c + 1]] < Zf[hp[c]]) c++; if (Zf[hp[c]] >= Zf[k]) break; hp[i] = hp[c]; i = c; } hp[i] = k; return top; };
     for (let k = 0; k < NN; k++) if (CH[k] < 0.3){ Zf[k] = Z[k]; par[k] = -2; seen[k] = 1; hpush(k); }
-    const DX = [1, -1, 0, 0, 1, 1, -1, -1], DZ = [0, 0, 1, -1, 1, -1, 1, -1], EPS = 0.002;
-    while (hn){
+        while (hn){
       const c = hpop(); order[no++] = c; const ci = c % N, cj = (c - ci) / N;
       for (let q = 0; q < 8; q++){
         const ni = ci + DX[q], nj = cj + DZ[q]; if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
@@ -342,6 +346,32 @@ function build(seed){
     // 集水量：每格累加上游流過來的格數（後發現的先加到先發現的）
     const A = new Float32Array(NN).fill(1);
     for (let n = no - 1; n >= 0; n--){ const c = order[n], p = par[c]; if (p >= 0) A[p] += A[c]; }
+      return { par, order, no, A };
+    };
+    let FL = flood(buildZ());
+    // 流水侵蝕刻谷：集水量大的地方沿著流向往下刻（刻多深＝√集水量×坡度），再平滑一次讓谷變寬，然後重算流向。
+    // 不刻：平原、湖、火山口、台地頂、濕地、草原、離岸近的低地。
+    {
+      const ero = new Float32Array(NN), ok = k => {
+        const x = xOf(k), z = zOf(k); if (CL[k] < 0.1 || CH[k] < 6) return false;
+        for (const p of plains) if (Math.hypot(x - p.x, z - p.z) < p.r1 + 14) return false;
+        for (const l of lakes) if (Math.hypot(x - l.x, z - l.z) < l.r * 2.4) return false;
+        return Math.hypot(x - V.x, z - V.z) > V.cr * 1.6 && Math.hypot(x - D.x, z - D.z) > D.cr * 1.4 && ell(T, x, z) > 1.0 && ell(S, x, z) > 1.1 && ell(G, x, z) > 0.9;
+      };
+      const { par, order, no, A } = FL;
+      for (let n = 0; n < no; n++){
+        const c = order[n], p = par[c]; if (p < 0 || A[c] < 30 || !ok(c)) continue;
+        const d = (c % N !== p % N && Math.floor(c / N) !== Math.floor(p / N)) ? CS * 1.4142 : CS, sl = clamp((CH[c] - CH[p]) / d, 0.02, 0.6);
+        let dh = Math.min(6, 0.5 * Math.sqrt(A[c]) * sl);
+        dh = Math.min(dh, Math.max(0, CH[c] - (CH[p] - ero[p] + 0.03 * d)));   // 不比下游低（不挖出新的坑）
+        ero[c] = dh;
+      }
+      const sm = new Float32Array(NN);
+      for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++){ const k = j * N + i; if (!ero[k] && !ero[k - 1] && !ero[k + 1] && !ero[k - N] && !ero[k + N]) continue; sm[k] = (4 * ero[k] + ero[k - 1] + ero[k + 1] + ero[k - N] + ero[k + N]) / 8; }
+      for (let k = 0; k < NN; k++) if (sm[k] > 0 && ok(k)) CH[k] = Math.max(CH[k] - sm[k], 1.5);
+    }
+    FL = flood(buildZ());
+    const { par, order, no, A } = FL;
     // 挑源頭、順著流向走
     const net = new Uint8Array(NN), traces = [];
     const J2X = [], J2Z = []; for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) if (a || b){ J2X.push(a); J2Z.push(b); }
@@ -425,6 +455,7 @@ function build(seed){
     _rw = RW[k] * w00 + RW[k + 1] * w10 + RW[k + CNV] * w01 + RW[k + CNV + 1] * w11;
     _rwh = RWH[k] * w00 + RWH[k + 1] * w10 + RWH[k + CNV] * w01 + RWH[k + CNV + 1] * w11;
     _rlv = RLV[k] * w00 + RLV[k + 1] * w10 + RLV[k + CNV] * w01 + RLV[k + CNV + 1] * w11;
+    if (_rd < 60) _rd = Math.max(0, _rd + 1.6 * Math.min(1, _rw / 4) * nB(x * 0.11 + 3, z * 0.11 + 3));   // 岸線不是死板的直線
     return _rd;
   }
   function F(x, z){
@@ -439,7 +470,11 @@ function build(seed){
       if (ss < 0.98){ const w = 1 - sstep(0.6, 0.95, ss); h = lerp(h, 0.5 + 0.6 * (nF(x * 0.03, z * 0.03) + 0.5 * nF(x * 0.09 + 7, z * 0.09)), w); }
     }
     const rd = riverAt(x, z);
-    if (rd < _rwh){ const bed = _rlv - 1.0 - 0.4 * (_rw / 6), t = sstep(_rw + 2, _rw + 2 + 0.4 * (_rwh - _rw), rd); h = Math.min(h, lerp(bed, h, t)); }
+    if (rd < _rwh){   // 河道剖面：水裡是圓弧形的河床、岸線剛好落在水面高度、再往外慢慢爬到原本地面（峽谷谷壁陡一點）
+      const D = 1.0 + 0.4 * _rw / 6;
+      if (rd < _rw){ const q = rd / _rw; h = Math.min(h, _rlv - D * (1 - q * q)); }
+      else h = Math.min(h, lerp(_rlv, h, sstep(_rw, _rw + (_rwh > 40 ? 0.4 : 0.8) * (_rwh - _rw), rd)));
+    }
     if (EDITS.size){ const e = EDITS.get(Math.floor((x + HALF) / 80) * 4096 + Math.floor((z + HALF) / 80)); if (e) h += e(x, z); }
     return h;
   }
@@ -448,7 +483,7 @@ function build(seed){
   function wInfo(x, z, h){
     _wt = 0; _wl = 0;
     const rd = riverAt(x, z);
-    if (rd < _rw * 0.9 && _rlv > h){ _wt = 2; _wl = _rlv; return; }
+    if (rd < _rw && _rlv > h){ _wt = 2; _wl = _rlv; return; }
     for (const l of lakes){
       const dx = x - l.x, dz = z - l.z; if (dx > l.r * 1.5 || dx < -l.r * 1.5 || dz > l.r * 1.5 || dz < -l.r * 1.5) continue;
       if (Math.hypot(dx, dz) < l.rf(Math.atan2(dz, dx)) + 2 && h < l.lv){ _wt = 1; _wl = l.lv; return; }
