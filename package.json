@@ -1,0 +1,17 @@
+{
+  "name": "little-park-landscape-tools",
+  "private": true,
+  "type": "module",
+  "description": "小園長景觀改造用的驗收工具（只在開發電腦用，不會打包進遊戲）",
+  "scripts": {
+    "shots": "node tools/landscape/shots.mjs",
+    "shots:compare": "node tools/landscape/compare.mjs",
+    "shots:accept": "node tools/landscape/compare.mjs --accept",
+    "check:islands": "node tools/landscape/check-islands.mjs"
+  },
+  "devDependencies": {
+    "jpeg-js": "^0.4.4",
+    "pixelmatch": "^6.0.0",
+    "playwright": "^1.48.0"
+  }
+}

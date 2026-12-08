@@ -1,0 +1,13 @@
+{
+  "說明": "1000 座島自動檢查的門檻（初始值，可調）。失敗只記錄、不擋；現況的失敗留到第 3 步以後修。",
+  "floatTol": 0.2,
+  "speciesMaxShare": 0.6,
+  "speciesMinCount": 30,
+  "minLandTypes": 6,
+  "landTypeMinShare": 0.002,
+  "minBuildableM2": 100000,
+  "maxGenSec": 5,
+  "riverRiseTol": 1.0,
+  "riverEndMaxH": 1.5,
+  "sample": { "chunksStage12": 60, "chunksStage3": 16, "terrainStep": 25, "slopeStep": 30 }
+}

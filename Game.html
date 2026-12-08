@@ -14,6 +14,14 @@ const TOUCHDEV = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/.test(navi
 
 /* ================= 這台裝置的設定（只存在這台） ================= */
 const SKEY = 'little-park-settings';
+/* 景觀改造工具用的網址參數（不加參數＝遊戲完全照舊）：
+   ?seed=數字    用指定種子看島（不登入、不存檔）
+   ?capture=1    截圖模式：固定 10:00、動畫全停、隱藏介面，畫面準備好後 window.__captureReady = true
+   ?stats=1      左上角顯示 FPS、繪製次數、三角形數、植物數量（可在 iPhone 上看） */
+const QP = new URLSearchParams(location.search);
+const Q_SEED = Math.floor(+QP.get('seed')) > 0 ? Math.min(2147483646, Math.floor(+QP.get('seed'))) : 0;
+const Q_CAPTURE = QP.get('capture') === '1', Q_STATS = QP.get('stats') === '1', Q_NOLOGIN = !!Q_SEED || Q_CAPTURE;
+if (Q_CAPTURE) document.body.classList.add('capture');
 const SET = (() => { let o = null; try { o = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} return Object.assign({ gfx: 'hi', fps: true }, o || {}); })();
 const setSave = () => { try { localStorage.setItem(SKEY, JSON.stringify(SET)); } catch (e) {} };
 
@@ -1342,7 +1350,7 @@ function frameDue(now){
 function frame(now){
   requestAnimationFrame(frame);
   if (TOUCHDEV && !frameDue(now)) return;
-  const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  const dt = Q_CAPTURE ? 0 : Math.min(0.1, (now - lastT) / 1000); lastT = now;   // 截圖模式：時間不走，風、水、恐龍、直升機都停住
   clockT += dt;
   if (S && SV.ready && !SV.hold && modal.hidden && admP.hidden && !PT){
     S.time += dt * MIN_PER_SEC; S.meta.play = (S.meta.play || 0) + dt;
@@ -1373,6 +1381,32 @@ function frame(now){
     fpsN = 0; fpsT = now; triMax = 0;
   }
   hudAcc += dt; if (hudAcc > 0.5){ hudAcc = 0; updateHud(); dinoTrayTick(); }
+  if (Q_CAPTURE) capTick();
+  if (Q_STATS) statsTick(now);
+}
+// 截圖模式：地形、植物、恐龍都補齊並連續穩定 6 格才算準備好
+let capN = 0;
+function capTick(){
+  const busy = !W || W.pending() || (PL && PL.pending()) || (DN && !DN.ready) || shDirty;
+  capN = busy ? 0 : capN + 1;
+  window.__captureReady = capN >= 6;
+}
+// 固定鏡頭用：直接設定鏡頭（看的中心點馬上貼地，不用等慢慢跟上）；準備好旗標重新等
+function capView(v){
+  stopFollow(); cam.anim = null; cam.hold = false;
+  Object.assign(cam, { tx: v.tx, tz: v.tz, dist: v.dist, yaw: v.yaw, pitch: v.pitch, lift: v.lift || 0 });
+  clampCam(); cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)) + cam.lift;
+  updateCamera(); shDirty = true; capN = 0; window.__captureReady = false;
+}
+// ?stats=1：左上角每秒更新一次
+const statsEl = (() => { if (!Q_STATS) return null; const d = document.createElement('div'); d.id = 'qstats'; document.body.appendChild(d); return d; })();
+let stN = 0, stT = 0;
+function statsTick(now){
+  stN++;
+  if (now - stT < 1000) return;
+  const i = renderer.info.render;
+  statsEl.textContent = `${Math.round(stN * 1000 / (now - stT))} FPS\n繪製 ${i.calls} 次\n三角形 ${i.triangles}\n植物 ${PL ? PL.total : 0}`;
+  stN = 0; stT = now;
 }
 
 /* ================= 開始 ================= */
@@ -1383,11 +1417,12 @@ renderTabs(); placeHome();
 window.addEventListener('resize', placeHome);
 $id('fps').hidden = !SET.fps;
 // 登入前先放一座展示用的島當背景（不存檔）；這台記得玩家的話直接讀他的島，不用多蓋一座
-S = newPark(); S.seed = 20261107; S.time = 600;
-{ const rem = readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); showLogin(); } updateHud(); }
+S = newPark(); S.seed = Q_SEED || 20261107; S.time = 600;
+if (Q_CAPTURE){ VIEW.lock = true; VIEW.min = 600; }
+{ const rem = Q_NOLOGIN ? null : readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); if (!Q_NOLOGIN) showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { buildIsland, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { buildIsland, capView, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
 })();
 </script>
 </body>
