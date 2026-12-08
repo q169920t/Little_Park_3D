@@ -7,7 +7,9 @@
     "shots": "node tools/landscape/shots.mjs",
     "shots:compare": "node tools/landscape/compare.mjs",
     "shots:accept": "node tools/landscape/compare.mjs --accept",
-    "check:islands": "node tools/landscape/check-islands.mjs"
+    "check:islands": "node tools/landscape/check-islands.mjs",
+    "blind": "node tools/landscape/blind.mjs",
+    "blind:score": "node tools/landscape/blind-score.mjs"
   },
   "devDependencies": {
     "jpeg-js": "^0.4.4",
