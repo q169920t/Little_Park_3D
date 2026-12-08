@@ -70,12 +70,12 @@ function checkIsland(seed){
     take(PL.debugList(i, j, 1), 1); take(PL.debugList(i, j, 2), 2);
     if (n < C.sample.chunksStage3) take(PL.debugList(i, j, 3), 3);
     // 樹高、樹與最近鄰樹的距離
-    const g = PL.treeChunk(i, j); let r; while (!(r = g.next()).done); const T = r.value; nTree += T.length;
+    const g = PL.treeChunk(i, j); let r; while (!(r = g.next()).done); const T = r.value.filter(t => t.key !== 'fern'); nTree += T.length;   // 第 4 步起「樹高」「樹距」只算高層樹（筆筒樹是中層，另外不算）
     for (const t of T) heights.push(t.h);
-    const cell = 6, grid = new Map(); for (const t of T){ const k = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell); (grid.get(k) || grid.set(k, []).get(k)).push(t); }
+    const cell = 10, grid = new Map(); for (const t of T){ const k = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell); (grid.get(k) || grid.set(k, []).get(k)).push(t); }
     for (const t of T){ let b = 1e9; const cx = Math.floor(t.x / cell), cz = Math.floor(t.z / cell);
       for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++){ const a = grid.get((cx + dx) + ',' + (cz + dz)); if (a) for (const o of a) if (o !== t){ const d = Math.hypot(o.x - t.x, o.z - t.z); if (d < b) b = d; } }
-      if (b < 1e8) nn[Math.min(11, Math.floor(b / 2))]++; }
+      if (b < 1e8) nn[Math.min(11, Math.floor(b / 2))]++; else nn[11]++; }
   }
   try { PL.dispose(); } catch (e) {}
   res.stats.sampleChunks = nA; res.stats.plants = nTot; res.stats.trees = nTree;
@@ -89,6 +89,7 @@ function checkIsland(seed){
     const [k, v] = Object.entries(sp[g]).sort((a, b) => b[1] - a[1])[0];
     if (v / tot > C.speciesMaxShare) fail('植物單一', `${{ tree: '樹', low: '矮植物', ground: '地面' }[g]}層：${k} 占 ${(v / tot * 100).toFixed(0)}%`);
   }
+  if (sp.ground.grass) fail('地面有草', `${sp.ground.grass} 株`);   // 第 4 步：全島地面不再放草
   if (nanN) fail('數值錯誤', `${nanN} 個 NaN／Infinity`);
   res.ms = Math.round(performance.now() - t0);
   return res;

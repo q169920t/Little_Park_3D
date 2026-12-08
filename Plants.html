@@ -120,13 +120,35 @@ const SPECIES = [
     for (let i = 0; i < n; i++){ const s = 0.6 + r() * 0.5, c = new V3((r() - 0.5) * 1.1, s * 0.55, (r() - 0.5) * 1.1); rosette(gb, r, c, c.clone().setY(1.2).normalize(), q ? 5 : 4, s * 0.9, 0.4, mixC('#48683A', '#5E8244', r()), mixC('#3F5E34', '#557A3E', r())); }
     return { geo: gb.shade().geo() };
   } },
-  { key: 'grass', layer: 'ground', build(r){
-    const gb = new GB(r), n = 5 + Math.floor(r() * 3);
-    for (let i = 0; i < n; i++){
-      const a = r() * 6.283, d = r() * 0.25, x = Math.cos(a) * d, z = Math.sin(a) * d, h = 0.45 + r() * 0.45, w = 0.05, b = r() * 6.283, lean = 0.1 + r() * 0.2;
-      const tip = new V3(x + Math.cos(a) * lean, h, z + Math.sin(a) * lean);
-      gb.tri(new V3(x + Math.cos(b) * w, 0, z + Math.sin(b) * w), new V3(x - Math.cos(b) * w, 0, z - Math.sin(b) * w), tip, i % 3 ? '#7C8F4A' : '#8E9E58', 0.14);
+  { key: 'cycad', layer: 'low', build(r, q){   // 蘇鐵：粗短樹幹＋頂端一圈硬挺的羽狀葉（近 ≤40 面、中 ≤15 面）
+    const gb = new GB(r), th = 0.5 + r() * 0.5, nf = q ? 4 : 3, ca = mixC('#3F6A33', '#4A7A3A', r()), cb = mixC('#365E2E', '#42703A', r());
+    gb.add(new THREE.CylinderGeometry(q ? 0.15 : 0.14, 0.22, th, q ? 5 : 3, 1, true), '#6A5A45', mtx(0, th / 2, 0, 0, r() * 6, 0, 1));
+    const o = new V3(0, th, 0);
+    for (let i = 0; i < nf; i++) pinnate(gb, o, i / nf * 6.283 + r() * 0.5, 0.75 + r() * 0.3, 1.1 + r() * 0.4, 0.35, q ? 3 : 1, 0.45, 0.9, 0.05, 'cycad', ca, cb);
+    return { geo: gb.shade().geo() };
+  } },
+  { key: 'lowfern', layer: 'ground', build(r){   // 矮蕨：6 片葉、每片 2 面＝12 面
+    const gb = new GB(r);
+    for (let i = 0; i < 6; i++){
+      const a = i / 6 * 6.283 + r() * 0.5, L = 0.35 + r() * 0.2, w = 0.08, f = new V3(Math.cos(a), 0, Math.sin(a)), sd = new V3(-f.z, 0, f.x), c = i % 2 ? '#5F8A3A' : '#6E9A45';
+      const B = f.clone().multiplyScalar(0.03).setY(0.02), M = f.clone().multiplyScalar(L * 0.5).setY(0.26), T = f.clone().multiplyScalar(L).setY(0.1);
+      gb.tri(B, M.clone().addScaledVector(sd, w), T, c, 0.12); gb.tri(B, T, M.clone().addScaledVector(sd, -w), c, 0.12);
     }
+    return { geo: gb.geo() };
+  } },
+  { key: 'horsetail', layer: 'ground', build(r){   // 木賊：6 根直立的分節細莖、每根 2 面＝12 面
+    const gb = new GB(r);
+    for (let i = 0; i < 6; i++){
+      const x = (r() - 0.5) * 0.5, z = (r() - 0.5) * 0.5, h = 0.7 + r() * 0.6, b = r() * 6.283, w = 0.025, ln = (r() - 0.5) * 0.12, c = i % 2 ? '#9DB070' : '#8AA05E';
+      const dx = Math.cos(b) * w, dz = Math.sin(b) * w, tx = x + ln, tz = z + ln * 0.6;
+      gb.tri(new V3(x - dx, 0, z - dz), new V3(x + dx, 0, z + dz), new V3(tx + dx * 0.6, h, tz + dz * 0.6), c, 0.12);
+      gb.tri(new V3(x - dx, 0, z - dz), new V3(tx + dx * 0.6, h, tz + dz * 0.6), new V3(tx - dx * 0.6, h, tz - dz * 0.6), c, 0.12);
+    }
+    return { geo: gb.geo() };
+  } },
+  { key: 'pebble', layer: 'ground', build(r){   // 碎石裸土：一顆壓扁的八面體＝8 面
+    const gb = new GB(r), s = 0.18 + r() * 0.15;
+    gb.add(new THREE.OctahedronGeometry(1, 0), r() < 0.5 ? '#8A8478' : '#756F66', mtx((r() - 0.5) * 0.3, 0.03, (r() - 0.5) * 0.3, 0, r() * 6, 0, s, 0.08 + r() * 0.06, s * (0.7 + r() * 0.6)));
     return { geo: gb.geo() };
   } },
   { key: 'moss', layer: 'ground', build(r){
@@ -159,6 +181,87 @@ const SPECIES = [
     return { geo: gb.geo() };
   } }
 ];
+/* ---------- 植物規則表（第 4 步）：程式只讀這張表，機率不散寫在 if 裡 ----------
+   條件欄位：z 地帶代碼清單、f 森林濃度 [下,上)、sl 坡度、wd 離水距離（公尺）、h 離海平面高度、isl 小島、jura 侏羅紀區（山脈附近、台地頂、高處）
+   p＝[a, b] 機率＝a＋b×森林濃度（樹：每 2.5 公尺格；乘上樹叢、TREE_KEEP 後換算成每個抖動格點的機率）；wdMul＝[距離, 倍率]；wdAdd＝[距離, 最大加成]；zmul／zadd 依地帶加乘
+   pick＝物種權重（陣列時依序找第一個符合 when 的）；各列「從上往下第一個符合」（地面層例外：符合的列全部都做）。 */
+const PLANT_RULES = {
+  // 高層樹用「抖動格點」：每個 cell 公尺的格子最多一棵，位置在格子中央 ±jitter 公尺；只看 (seed, 格子座標)。
+  grid: { cell: 10, jitter: 2.5, keep: 0.65, perCell: 0.6, maxP: 0.85, sep: 0.25 },   // sep＝兩棵大樹至少隔 0.25×較高那棵的高度
+  // 年齡層（依序累計）：幼樹 20%、成樹 65%、老樹 12%、枯立木 3%
+  ages: { sapling: 0.20, mature: 0.85, old: 0.97 },
+  ageH: { sapling: [0.35, 0.6], old: 1.12 }, oldWide: 1.15, snagH: [14, 32],
+  // 成樹高度（公尺，遊戲用）；樹幹直徑隨高度的 2/3 次方增加（等於水平方向放大 高度比^(2/3)）
+  height: { palm: [10, 18], fern: [5, 9], araucaria: [25, 40], kapok: [25, 40], dipt: [30, 45], sequoia: [35, 50], monkey: [20, 35], ginkgo: [18, 30], lepido: [20, 30] },
+  // 每種的單件面數預算 [近, 中]（主控台警告用）：矮蕨、木賊 12；碎石 8；蘇鐵 40／15
+  tris: { lowfern: [12], horsetail: [12], pebble: [8], cycad: [40, 15] },
+  tall: [
+    { isl: true, z: [1], p: [0.035, 0], pick: { palm: 1 } },   // 小島：海灘、林地都有棕櫚
+    { isl: true, z: [2], p: [0.05, 0.07], pick: { palm: 1 } },
+    { z: [1], p: [0.035, 0], pick: { palm: 1 } },   // 海邊棕櫚
+    { z: [2, 8], f: [0.25, 9], p: [0, 0.12], wdMul: [10, 0.5], zmul: { 8: 0.85 }, pick: [   // 森林：山上侏羅紀叢林、低地雨林
+      { when: { jura: true }, w: { sequoia: 0.25, monkey: 0.25, ginkgo: 0.2, lepido: 0.3 } },
+      { when: {}, w: { kapok: 0.35, dipt: 0.65 } }] },
+    { z: [2, 8], f: [0, 0.25], p: [0.01, 0.04], pick: [   // 林緣稀疏：低處離水遠有棕櫚，其他南洋杉
+      { when: { h: [0, 3], wd: [10, 1e9] }, w: { palm: 0.5, araucaria: 0.5 } },
+      { when: {}, w: { araucaria: 1 } }] },
+    { z: [3], p: [0.006, 0], pick: { monkey: 0.5, sequoia: 0.5 } },   // 岩壁
+    { z: [6], p: [0.003, 0], pick: { araucaria: 1 } },   // 蕨類平原：零星南洋杉
+    { z: [5], p: [0.002, 0], pick: { araucaria: 1 } },   // 建築平原
+    { z: [9], p: [0.01, 0], pick: { monkey: 1 } }   // 峽谷谷底
+  ],
+  mid: [   // 筆筒樹：濕地、河邊、峽谷、林下潮濕處
+    { z: [2, 8, 9], p: [0, 0.06], wdAdd: [14, 0.16], zadd: { 9: 0.03 }, pick: { fern: 1 } },
+    { z: [7], p: [0.04, 0], wdAdd: [14, 0.16], pick: { fern: 1 } }
+  ],
+  // 矮植物層：大蕨類偏濕（林下、河邊、峽谷）、蘇鐵偏乾（緩坡、台地頂、林緣、蕨類平原）、灌木在中間。p 之後再乘 樹叢^0.5×0.54
+  low: [
+    { z: [2], p: [0.05, 0.32], pick: [
+      { when: { wd: [0, 15] }, w: { bigfern: 0.5, cycad: 0.15, shrub: 0.35 } },
+      { when: { f: [0.4, 9], sl: [0, 0.35] }, w: { bigfern: 0.5, cycad: 0.2, shrub: 0.3 } },
+      { when: { sl: [0.35, 9] }, w: { bigfern: 0.35, cycad: 0.15, shrub: 0.5 } },
+      { when: {}, w: { bigfern: 0.2, cycad: 0.5, shrub: 0.3 } }] },
+    { z: [8], p: [0.05, 0.32], pick: [
+      { when: { wd: [0, 15] }, w: { bigfern: 0.55, cycad: 0.15, shrub: 0.3 } },
+      { when: {}, w: { bigfern: 0.25, cycad: 0.5, shrub: 0.25 } }] },
+    { z: [6], p: [0.04, 0], pick: { cycad: 0.55, bigfern: 0.1, shrub: 0.35 } },
+    { z: [7], p: [0.12, 0], pick: { bigfern: 0.65, cycad: 0.1, shrub: 0.25 } },
+    { z: [9], p: [0.2, 0], pick: { bigfern: 0.6, cycad: 0.15, shrub: 0.25 } },
+    { z: [5, 1], p: [0.01, 0], pick: { shrub: 0.6, cycad: 0.4 } },
+    { z: [3], p: [0.02, 0], pick: { bigfern: 0.4, cycad: 0.2, shrub: 0.4 } },
+    { z: [4, 10], p: [0.006, 0], pick: { shrub: 0.7, cycad: 0.3 } }
+  ],
+  // 地面層：符合的列全部做；每個 draw 機率＝p[0]＋p[1]×森林濃度（inv＝用 1−森林濃度，林緣多）。沒有草。
+  ground: [
+    { z: [2, 8], draws: [{ k: 'litter', p: [0.1, 0.5] }, { k: 'moss', p: [0.05, 0.45] }, { k: 'lowfern', p: [0.03, 0.35], inv: 1 }] },   // 林下落葉苔蘚；林緣矮蕨變多（森林→矮植物的過渡）
+    { z: [2, 8], wd: [0, 8], draws: [{ k: 'horsetail', p: [0.3, 0] }] },
+    { z: [2, 8], sl: [0.3, 9], draws: [{ k: 'pebble', p: [0.25, 0] }] },   // 陡坡下方
+    { z: [5], draws: [{ k: 'lowfern', p: [0.25, 0] }, { k: 'lowfern', p: [0.1, 0] }, { k: 'pebble', p: [0.25, 0] }, { k: 'moss', p: [0.1, 0] }] },   // 建築平原：稀疏矮蕨＋裸土
+    { z: [6], draws: [{ k: 'lowfern', p: [0.25, 0] }, { k: 'lowfern', p: [0.2, 0] }, { k: 'moss', p: [0.3, 0] }, { k: 'pebble', p: [0.25, 0] }, { k: 'litter', p: [0.15, 0] }] },   // 蕨類平原：矮蕨最多但夾雜苔蘚、碎石、落葉
+    { z: [7], draws: [{ k: 'horsetail', p: [0.55, 0] }, { k: 'moss', p: [0.3, 0] }, { k: 'lowfern', p: [0.15, 0] }] },   // 濕地
+    { z: [9], draws: [{ k: 'moss', p: [0.3, 0] }, { k: 'pebble', p: [0.3, 0] }, { k: 'horsetail', p: [0.15, 0] }] },   // 峽谷谷底
+    { z: [1], draws: [{ k: 'pebble', p: [0.1, 0] }, { k: 'lowfern', p: [0.06, 0] }] },   // 海灘
+    { z: [3], draws: [{ k: 'moss', p: [0.12, 0] }, { k: 'pebble', p: [0.15, 0] }] },   // 岩壁
+    { z: [10], draws: [{ k: 'pebble', p: [0.3, 0] }, { k: 'moss', p: [0.1, 0] }] },   // 死火山區外圍
+    { z: [2, 5, 6, 8, 9], wd: [0, 3], draws: [{ k: 'pebble', p: [0.25, 0] }] }   // 河床邊
+  ]
+};
+const inR = (v, r) => !r || (v >= r[0] && v < r[1]);
+const rowOk = (w, P, jura) => (!w.z || w.z.includes(P.zn)) && inR(P.f, w.f) && inR(P.sl, w.sl) && inR(P.wd, w.wd) && inR(P.h, w.h) && (w.isl === undefined || w.isl === !!P.isl) && (w.jura === undefined || w.jura === jura);
+const firstRow = (rows, P, jura) => { for (const w of rows) if (rowOk(w, P, jura)) return w; return null; };
+function rowP(w, P){
+  let p = w.p[0] + w.p[1] * P.f;
+  if (w.wdMul && P.wd < w.wdMul[0]) p *= w.wdMul[1];
+  if (w.zmul && w.zmul[P.zn]) p *= w.zmul[P.zn];
+  if (w.wdAdd && P.wd < w.wdAdd[0]) p += w.wdAdd[1] * (1 - P.wd / w.wdAdd[0]);
+  if (w.zadd && w.zadd[P.zn]) p += w.zadd[P.zn];
+  return p;
+}
+function pickW(w, P, jura, u){   // u：0～1 的亂數值（呼叫端決定要用亂數流還是位置雜湊）
+  let ws = w.pick; if (Array.isArray(ws)){ ws = null; for (const e of w.pick){ const c = e.when; if (rowOk(c, P, jura)){ ws = e.w; break; } } if (!ws) ws = w.pick[w.pick.length - 1].w; }
+  let t = 0; for (const k in ws) t += ws[k]; let v = u * t;
+  for (const k in ws){ v -= ws[k]; if (v <= 0) return k; } return Object.keys(ws)[0];
+}
 const WIND = { tall: 0.0011, mid: 0.0045, low: 0.03, ground: 0.22, water: 0.05 };
 function plantMat(amp, wash){
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, side: THREE.DoubleSide });
@@ -265,8 +368,18 @@ function build(W, opt){
     const parts = (xs, dp) => [{ geo: mergeGeos(xs.map(x => x.bark)), mat: Mt.bark, depth: dp ? barkDepth : null }, { geo: mergeGeos(xs.map(x => x.leaf)), mat: Mt.leaf, depth: dp ? Mt.leafD : null }];
     kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, near: parts(A, true), mid: parts(Bk, false), farT: [{ geo: mergeGeos(FB.map(g => g)), mat: Mt.bark, depth: null }, { geo: mergeGeos(Fr.map(x => x.leaf)), mat: Mt.leaf, depth: null }], crowns: A.map(x => x.crown), far: T.far(si), tree: true });
   });
+  // 枯立木（3%）：沿用龍腦香的樹幹與粗枝（同一套 bake，不要葉片），4 種外形併成一組；近／中／遠三級，只有近級投影
+  {
+    const si = T.index('dipt'), Mt = T.mats(si), A = [], Bk = [], FB = [], crowns = [];
+    for (let v = 0; v < T.VARIANTS; v++){
+      const a = T.bake(si, v, T.NEAR).bark, b = T.bake(si, v, T.MID).bark, f = T.bake(si, v, 30).bark, g = f.clone();
+      g.setIndex(new THREE.BufferAttribute(f.index.array.slice(0, Math.min(f.index.count, FAR_BARK * 3)), 1));
+      A.push(a); Bk.push(b); FB.push(g); a.computeBoundingBox(); crowns.push({ y: 0, h: a.boundingBox.max.y });
+    }
+    kinds.push({ key: 'snag', layer: 'tall', nv: T.VARIANTS, near: [{ geo: mergeGeos(A), mat: Mt.bark, depth: barkDepth }], mid: [{ geo: mergeGeos(Bk), mat: Mt.bark, depth: null }], farT: [{ geo: mergeGeos(FB), mat: Mt.bark, depth: null }], crowns, far: '#6B6358', tree: true });
+  }
   const byKey = {}; kinds.forEach(k => { byKey[k.key] = k; k.stage = stageOf(k.layer); });
-  const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far || SPECIES.find(sp => sp.key === K.key).far); });
+  const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far); });
   const m4 = new THREE.Matrix4(), mf = new THREE.Matrix4(), pos = new V3(), sc = new V3(), q = new THREE.Quaternion(), e = new THREE.Euler(), cl = new THREE.Color();
 
   /* ---------- 網格（每種植物、每一級一個，一次畫完） ---------- */
@@ -289,7 +402,6 @@ function build(W, opt){
   }
 
   /* ---------- 一塊的資料與種植 ---------- */
-  const TREE_KEEP = 0.65, CL_GAP = 0.06, CL_DENSE = 1.56;   // 樹整體留 85%（使用者要求少 15%）
   const chunks = new Map(), R0 = W.feat.ridge;
   let frame = 0, eco = !!(opt && opt.eco), sig = '', lastRebuild = -9, cur = null, pendingN = 0, warned = false;
   const EXC = opt && opt.exclude;   // 只看位置的「這裡有建築」查詢（Buildings.html）
@@ -338,13 +450,67 @@ function build(W, opt){
     if (I.wt && I.h >= I.wl + 0.02) I.wt = 0;   // 高過水面的地方算陸地（河岸、湖岸精確到 2.5 公尺）
     return I;
   }
+  /* ---------- 高層樹：抖動格點（只看 seed 和格子座標，不管哪一塊先種、結果都一樣） ----------
+     全島分成 cell×cell 公尺的格子（80 公尺一塊剛好 8 格），每格最多一棵、位置在格子中央 ±jitter；
+     有沒有種、種什麼、多高、幾歲全由位置雜湊決定；「兩棵至少隔 0.25×較高那棵」只比較相鄰 3×3 格，雜湊優先權大的留下（不連鎖，所以和順序無關）。 */
+  const GR = PLANT_RULES.grid, TC = GR.cell, NCELL = Math.round(W.SIZE / TC), CPC = CHK / TC, GI = { cl: 1, h: 0, wt: 0, wl: 0, zn: 0, f: 0, wd: 0, sl: 0, isl: 0 };
+  const sdA = (W.seed & 0xFFFF) * 131, sdB = (W.seed >>> 16) * 977, hq = (ci, cj, n) => PK.util.hash(ci + sdA, cj + sdB, 300 + n);
+  const rawCache = new Map(), finCache = new Map();
+  function cellRaw(ci, cj){
+    if (ci < 0 || cj < 0 || ci >= NCELL || cj >= NCELL) return null;
+    const ck = cj * 100000 + ci, hit = rawCache.get(ck); if (hit !== undefined) return hit;
+    const x = -HALF + (ci + 0.5) * TC + (hq(ci, cj, 1) - 0.5) * 2 * GR.jitter, z = -HALF + (cj + 0.5) * TC + (hq(ci, cj, 2) - 0.5) * 2 * GR.jitter;
+    let out = null;
+    const h = W.hAt(x, z);
+    if (h >= 0.5){
+      const h1 = W.hAt(x + 2.5, z), h2 = W.hAt(x - 2.5, z), h3 = W.hAt(x, z + 2.5), h4 = W.hAt(x, z - 2.5);
+      const sl = (Math.max(h, h1, h2, h3, h4) - Math.min(h, h1, h2, h3, h4)) / 5;
+      if (sl <= 0.8){
+        W.info(x, z, h, sl, GI); GI.h = h; GI.sl = sl; GI.cl = W.clump(x, z);
+        if (GI.wt && h >= GI.wl + 0.02) GI.wt = 0;
+        if (!GI.wt && GI.zn !== 0){
+          const jura = h > 40 || GI.zn === 8 || Math.hypot(x - R0.x, z - R0.z) < R0.r + 60, row = firstRow(PLANT_RULES.tall, GI, jura);
+          if (row){
+            const pc = Math.min(GR.maxP, rowP(row, GI) * GI.cl * GR.keep * (TC * TC) / (CELL * CELL) * GR.perCell);
+            if (hq(ci, cj, 3) < pc){
+              const AG = PLANT_RULES.ages, ua = hq(ci, cj, 4);
+              let k = pickW(row, GI, jura, hq(ci, cj, 5)), H, wide = 1, age = 'mature';
+              if (ua >= AG.old){ k = 'snag'; age = 'dead'; H = lerp(PLANT_RULES.snagH[0], PLANT_RULES.snagH[1], hq(ci, cj, 6)); }
+              else {
+                const hr = PLANT_RULES.height[k]; H = lerp(hr[0], hr[1], hq(ci, cj, 6));
+                if (ua < AG.sapling){ age = 'sapling'; H *= lerp(PLANT_RULES.ageH.sapling[0], PLANT_RULES.ageH.sapling[1], hq(ci, cj, 7)); }
+                else if (ua >= AG.mature){ age = 'old'; H *= PLANT_RULES.ageH.old; wide = PLANT_RULES.oldWide; }
+              }
+              out = { x, z, k, H, wide, age, pri: hq(ci, cj, 8) };
+            }
+          }
+        }
+      }
+    }
+    if (rawCache.size > 60000) rawCache.clear();
+    rawCache.set(ck, out); return out;
+  }
+  function cellTree(ci, cj){
+    const ck = cj * 100000 + ci, hit = finCache.get(ck); if (hit !== undefined) return hit;
+    const a = cellRaw(ci, cj); let out = a;
+    if (a) for (let dj = -1; dj <= 1 && out; dj++) for (let di = -1; di <= 1; di++){
+      if (!di && !dj) continue;
+      const b = cellRaw(ci + di, cj + dj);
+      if (b && b.pri > a.pri && Math.hypot(b.x - a.x, b.z - a.z) < GR.sep * Math.max(a.H, b.H)){ out = null; break; }
+    }
+    if (finCache.size > 60000) finCache.clear();
+    finCache.set(ck, out); return out;
+  }
   function* grow(c, stage){
     const r = rng(seedOf(c, stage)), S = {};
-    const pick = ws => { let t = 0; for (const k in ws) t += ws[k]; let v = r() * t; for (const k in ws){ v -= ws[k]; if (v <= 0) return k; } return Object.keys(ws)[0]; };
-    function plant(k, x, z, y, s, tilt){
+    const lerpH = (hr, u) => hr[0] + (hr[1] - hr[0]) * u;
+    function plant(k, x, z, y, s, tilt, H, wide, tint){
       if (EXC && EXC(x, z)) return;   // 建築、走道、圍欄柱底下不種（1-B）
+      const K = byKey[k], vi = Math.floor(r() * K.nv);
+      let sy = s, sxz = s;
+      if (H){ const cr = K.crowns[vi]; sy = H / (cr.y + cr.h); sxz = Math.pow(sy, 2 / 3) * (wide || 1); }   // 高度照目標；水平放大 高度比^(2/3)，樹幹才不會像放大的盆栽
       if (k !== 'reed' && k !== 'weed'){   // 岸邊不落水（景觀改造第 3 步）：位置加上植物半徑的四個點，任何一點在水裡就不種（水生植物除外）
-        const rad = Math.min(2, 0.35 + 0.25 * s), sv = [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl];
+        const rad = Math.min(2, 0.35 + 0.25 * sxz), sv = [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl];
         let wet = false;
         if (at(c, x, z).wd < 9){   // 離水近才逐點精確查（5 公尺格在河邊太粗）；遠的不用查
           for (let q = 0; q < 5 && !wet; q++){
@@ -355,57 +521,51 @@ function build(W, opt){
         [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl] = sv;   // at() 共用同一個物件，還給呼叫端原本的值
         if (wet) return;
       }
-      const K = byKey[k], vi = Math.floor(r() * K.nv);
       const C = S[k] || (S[k] = { m: [], f: [], c: [], v: [], fc: [] });
       const ry = r() * 6.283;
       e.set(tilt ? (r() - 0.5) * tilt : 0, ry, tilt ? (r() - 0.5) * tilt : 0, 'YXZ'); q.setFromEuler(e);
-      pos.set(x, y, z); sc.set(s * (0.9 + r() * 0.2), s, s * (0.9 + r() * 0.2));
+      pos.set(x, y, z); sc.set(sxz * (0.9 + r() * 0.2), sy, sxz * (0.9 + r() * 0.2));
       m4.compose(pos, q, sc); for (let t = 0; t < 16; t++) C.m.push(m4.elements[t]);
-      const kk = 0.86 + r() * 0.28; cl.setRGB(kk * (1 + (r() - 0.5) * 0.1), kk, kk * (1 + (r() - 0.5) * 0.1)); C.c.push(cl.r, cl.g, cl.b); C.v.push(vi);
+      const kk = (0.86 + r() * 0.28) * (tint || 1); cl.setRGB(kk * (1 + (r() - 0.5) * 0.1), kk, kk * (1 + (r() - 0.5) * 0.1)); C.c.push(cl.r, cl.g, cl.b); C.v.push(vi);
     }
-    const nearRidge = Math.hypot(c.x0 + CHK / 2 - R0.x, c.z0 + CHK / 2 - R0.z) < R0.r + 90;
+    if (stage === 1){
+      // 高層樹：抖動格點（每格最多一棵，位置與種不種只看格子座標）
+      for (let gj = 0; gj < CPC; gj++){
+        for (let gi = 0; gi < CPC; gi++){
+          const t = cellTree(c.i * CPC + gi, c.j * CPC + gj); if (!t) continue;
+          const P = at(c, t.x, t.z);
+          plant(t.k, t.x, t.z, P.h - 0.15, 1, 0.03, t.H, t.wide, t.age === 'dead' ? 0.6 : 1);
+        }
+        if (gj & 1) yield;
+      }
+    }
     for (let gz = 0; gz < CPT; gz++){
       for (let gx = 0; gx < CPT; gx++){
         const x0 = c.x0 + gx * CELL, z0 = c.z0 + gz * CELL;
         const pt = () => [x0 + r() * CELL, z0 + r() * CELL];
         if (stage === 1){
-          for (const layer of ['tall', 'mid']){
+          {   // 中層樹（筆筒樹）：每 2.5 公尺格抽一次
             const [x, z] = pt(), P = at(c, x, z);
             if (P.wt || P.h < 0.5 || P.zn === 0 || P.sl > 0.8) continue;
-            const f = P.f, zn = P.zn; let p = 0, k = '';
-            // 樹種分區：海邊、小島棕櫚；河邊、湖邊筆筒樹；低地森林是熱帶雨林；台地頂、山坡、主山脈附近是侏羅紀叢林；草原、平原只有零星南洋杉；建築平原留空
-            const jura = P.h > 40 || zn === 8 || (nearRidge && Math.hypot(x - R0.x, z - R0.z) < R0.r + 60);
-            if (layer === 'tall'){
-              if (P.isl && (zn === 1 || zn === 2)){ p = zn === 1 ? 0.035 : 0.05 + 0.07 * f; k = 'palm'; }
-              else if (zn === 1){ p = 0.035; k = 'palm'; }
-              else if (zn === 2 || zn === 8){
-                if (f > 0.25){ p = 0.12 * f * (P.wd < 10 ? 0.5 : 1) * (zn === 8 ? 0.85 : 1); k = jura ? pick({ sequoia: 0.25, monkey: 0.25, ginkgo: 0.2, lepido: 0.3 }) : pick({ kapok: 0.35, dipt: 0.65 }); }
-                else { p = 0.01 + 0.04 * f; k = P.h < 3 && P.wd > 10 ? pick({ palm: 0.5, araucaria: 0.5 }) : 'araucaria'; }
+            const row = firstRow(PLANT_RULES.mid, P, false);
+            if (row){
+              const p = rowP(row, P) * Math.pow(P.cl, 0.5) * 0.25;   // 筆筒樹跟著叢但較不明顯；高層樹變少後，樹層裡筆筒樹要 ≤45%，所以也減量
+              if (p > 0 && r() < p){
+                const ua = r(), k = pickW(row, P, false, r()), hr = PLANT_RULES.height[k];
+                let H = lerpH(hr, r()); if (ua < PLANT_RULES.ages.sapling) H *= lerpH(PLANT_RULES.ageH.sapling, r());
+                plant(k, x, z, P.h - 0.15, 1, 0.03, H, 1, 1);
               }
-              else if (zn === 3){ p = 0.006; k = pick({ monkey: 0.5, sequoia: 0.5 }); }
-              else if (zn === 6){ p = 0.003; k = 'araucaria'; }
-              else if (zn === 5){ p = 0.002; k = 'araucaria'; }
-              else if (zn === 9){ p = 0.01; k = 'monkey'; }
-            } else {
-              if (zn === 2 || zn === 8 || zn === 9 || zn === 7){ p = (zn === 7 ? 0.04 : 0.06 * f) + (P.wd < 14 ? 0.16 * (1 - P.wd / 14) : 0) + (zn === 9 ? 0.03 : 0); k = 'fern'; }
             }
-            p *= layer === 'tall' ? P.cl * TREE_KEEP : Math.pow(P.cl, 0.5) * 0.63;   // 樹成叢；蕨類跟著叢但較不明顯
-            if (p > 0 && r() < p) plant(k, x, z, P.h - 0.15, layer === 'tall' ? 0.85 + r() * 0.35 : 0.85 + r() * 0.3, 0.03);
           }
         } else if (stage === 2){
           {
             const [x, z] = pt(), P = at(c, x, z);
             if (!P.wt && P.h >= 0.5 && P.zn !== 0 && P.sl <= 0.8){
-              const f = P.f, zn = P.zn; let p = 0, k = '';
-              if (zn === 2 || zn === 8){ p = 0.32 * f + 0.05; k = f > 0.4 || P.wd < 15 ? pick({ bigfern: 0.75, shrub: 0.25 }) : pick({ bigfern: 0.3, shrub: 0.7 }); }
-              else if (zn === 6){ p = 0.04; k = pick({ bigfern: 0.3, shrub: 0.7 }); }
-              else if (zn === 7){ p = 0.12; k = pick({ bigfern: 0.8, shrub: 0.2 }); }
-              else if (zn === 9){ p = 0.2; k = 'bigfern'; }
-              else if (zn === 5 || zn === 1){ p = 0.01; k = 'shrub'; }
-              else if (zn === 3){ p = 0.02; k = pick({ bigfern: 0.5, shrub: 0.5 }); }
-              else if (zn === 4 || zn === 10){ p = 0.006; k = 'shrub'; }
-              p *= Math.pow(P.cl, 0.5) * 0.54;   // 灌木、蕨類減量
-              if (p > 0 && r() < p) plant(k, x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
+              const row = firstRow(PLANT_RULES.low, P, false);
+              if (row){
+                const p = rowP(row, P) * Math.pow(P.cl, 0.5) * 0.54;   // 灌木、蕨類減量
+                if (p > 0 && r() < p) plant(pickW(row, P, false, r()), x, z, P.h - 0.05, 0.7 + r() * 0.6, 0.2);
+              }
             }
           }
           {   // 水邊：蘆葦（濕地多）；淺水：水草
@@ -416,16 +576,15 @@ function build(W, opt){
           }
         } else {
           const [x, z] = pt(), P = at(c, x, z);
-          if (!P.wt && P.h > 0.6 && P.zn !== 4 && P.zn !== 0 && P.zn !== 10){
-            const f = P.f, zn = P.zn, wd = P.wd;
-            const g = (k, p) => { if (r() < p){ const [px, pz] = pt(), Q = at(c, px, pz); if (!Q.wt && Q.h > 0.6) plant(k, px, pz, Q.h - 0.03, 0.6 + r() * 0.8, 0.25); } };
-            if (zn === 2 || zn === 8){ g('litter', 0.8 * f); g('moss', 0.5 * f); g('grass', 0.55 * (1 - f) + 0.2); g('grass', 0.6 * (1 - f)); if (wd < 8) g('grass', 0.8); }
-            else if (zn === 5){ g('grass', 0.9); g('grass', 0.5); }
-            else if (zn === 6){ g('grass', 0.95); g('grass', 0.9); g('grass', 0.6); }
-            else if (zn === 7){ g('grass', 0.35); g('moss', 0.3); }
-            else if (zn === 9){ g('moss', 0.3); g('grass', 0.2); }
-            else if (zn === 1) g('grass', 0.12);
-            else if (zn === 3) g('moss', 0.12);
+          if (!P.wt && P.h > 0.6 && P.zn !== 0){
+            const f = P.f, sv = [P.h, P.wt, P.wl, P.zn, P.f, P.wd, P.sl, P.isl, P.cl];
+            for (const row of PLANT_RULES.ground){
+              if (!rowOk(row, { zn: sv[3], f: sv[4], wd: sv[5], sl: sv[6], h: sv[0], isl: sv[7] }, false)) continue;
+              for (const d of row.draws){
+                const p = d.p[0] + d.p[1] * (d.inv ? 1 - f : f);
+                if (r() < p){ const [px, pz] = pt(), Q = at(c, px, pz); if (!Q.wt && Q.h > 0.6) plant(d.k, px, pz, Q.h - 0.03, 0.6 + r() * 0.8, 0.25); }
+              }
+            }
           }
         }
       }

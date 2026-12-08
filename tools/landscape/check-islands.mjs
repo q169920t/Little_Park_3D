@@ -28,7 +28,7 @@ await new Promise(ok => {
 });
 console.log();
 results.sort((a, b) => seeds.indexOf(a.seed) - seeds.indexOf(b.seed));
-const KINDS = ['樹穿地／浮空', '植物長在水裡', '河流斷流', '植物單一', '地形類型不足', '可建造面積不足', '數值錯誤', '生成太慢'];
+const KINDS = ['樹穿地／浮空', '植物長在水裡', '河流斷流', '植物單一', '地面有草', '地形類型不足', '可建造面積不足', '數值錯誤', '生成太慢'];
 const failBy = Object.fromEntries(KINDS.map(k => [k, results.filter(r => r.fails.some(f => f.k === k))]));
 const passed = results.filter(r => !r.fails.length).length;
 // 統計：把每座島的分布加總
@@ -46,7 +46,15 @@ const agg = {
 };
 for (const r of ok) for (const g in r.stats.species) for (const k in r.stats.species[g]) agg.species[g][k] = (agg.species[g][k] || 0) + r.stats.species[g][k];
 const q = (a, p) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * p))] : 0;
-const summary = { time: new Date().toISOString(), count: results.length, passed, passRate: +(passed / results.length * 100).toFixed(1), checks, failCounts: Object.fromEntries(KINDS.map(k => [k, failBy[k].length])), wallMin: +((Date.now() - t0) / 60000).toFixed(1),
+// 第 4 步的全部島統計門檻（高層樹：不含筆筒樹）
+const medHist = (h, step) => { const t = h.reduce((a, b) => a + b, 0); let c = 0; for (let i = 0; i < h.length; i++){ if (c + h[i] >= t / 2) return (i + (t / 2 - c) / Math.max(1, h[i])) * step; c += h[i]; } return h.length * step; };
+const tallSp = Object.entries(agg.species.tree).filter(([k]) => k !== 'fern'), tallN = tallSp.reduce((a, [, v]) => a + v, 0), snagN = agg.species.tree.snag || 0;
+const aggChecks = [
+  { k: '高層樹高中位數', v: +q(agg.treeH, 0.5).toFixed(1), ok: q(agg.treeH, 0.5) >= checks.treeHMedMin, rule: `≥ ${checks.treeHMedMin} 公尺` },
+  { k: '高層樹最近距離中位數', v: +medHist(agg.treeNN, 2).toFixed(1), ok: medHist(agg.treeNN, 2) >= checks.treeNNMedMin, rule: `≥ ${checks.treeNNMedMin} 公尺` },
+  { k: '枯立木占高層樹', v: +(snagN / Math.max(1, tallN) * 100).toFixed(2), ok: snagN / Math.max(1, tallN) >= checks.snagShare[0] && snagN / Math.max(1, tallN) <= checks.snagShare[1], rule: `${checks.snagShare[0] * 100}～${checks.snagShare[1] * 100}%` }
+];
+const summary = { aggChecks, time: new Date().toISOString(), count: results.length, passed, passRate: +(passed / results.length * 100).toFixed(1), checks, failCounts: Object.fromEntries(KINDS.map(k => [k, failBy[k].length])), wallMin: +((Date.now() - t0) / 60000).toFixed(1),
   stats: { ...agg, treeH: { n: agg.treeH.length, p10: q(agg.treeH, 0.1), p50: q(agg.treeH, 0.5), p90: q(agg.treeH, 0.9), max: q(agg.treeH, 1) }, genMs: { p50: q(agg.genMs, 0.5), p95: q(agg.genMs, 0.95), max: q(agg.genMs, 1) }, landKm2: { min: q(agg.landKm2, 0), p50: q(agg.landKm2, 0.5), max: q(agg.landKm2, 1) }, buildableM2: { min: q(agg.buildableM2, 0), p50: q(agg.buildableM2, 0.5), max: q(agg.buildableM2, 1) } } };
 fs.writeFileSync(path.join(outDir, 'check-report.json'), JSON.stringify({ summary, results }, null, 1));
 // ---- HTML ----
@@ -73,4 +81,5 @@ body{font:15px/1.5 system-ui,"Noto Sans TC",sans-serif;margin:20px;background:#f
 fs.writeFileSync(path.join(outDir, 'check-report.html'), html);
 console.log(`通過 ${passed}/${results.length}（${summary.passRate}%）`);
 for (const k of KINDS) console.log(`  ${k}：${failBy[k].length}`);
+for (const a of aggChecks) console.log(`  [全部島] ${a.k}：${a.v}（要求 ${a.rule}）${a.ok ? '✓' : '✗ 未達標'}`);
 console.log(`報告：${path.join(outDir, 'check-report.html')}`);
