@@ -1,5 +1,5 @@
 {
- "time": "2026-12-08T00:25:23.451Z",
+ "time": "2026-12-08T04:12:07.202Z",
  "size": [
   1280,
   720
@@ -7,14 +7,14 @@
  "seeds": {
   "12345": {
    "gen": {
-    "coarseMs": 542,
-    "readyMs": 2074,
-    "loadMs": 3754
+    "coarseMs": 357,
+    "readyMs": 1838,
+    "loadMs": 3366
    },
    "views": {
     "1高空俯瞰全島": {
      "calls": 21,
-     "tri": 43004,
+     "tri": 43374,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -22,8 +22,8 @@
      }
     },
     "2中空斜看": {
-     "calls": 13,
-     "tri": 99732,
+     "calls": 12,
+     "tri": 79326,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -31,36 +31,36 @@
      }
     },
     "3森林內地面": {
-     "calls": 57,
-     "tri": 327173,
-     "plants": 21519,
+     "calls": 51,
+     "tri": 348954,
+     "plants": 17713,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "4河邊": {
-     "calls": 55,
-     "tri": 304584,
-     "plants": 32887,
+     "calls": 71,
+     "tri": 266146,
+     "plants": 32686,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "5海岸": {
-     "calls": 48,
-     "tri": 196467,
-     "plants": 34103,
+     "calls": 26,
+     "tri": 215740,
+     "plants": 34538,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "6入口建築區": {
-     "calls": 63,
-     "tri": 333890,
-     "plants": 51521,
+     "calls": 58,
+     "tri": 324830,
+     "plants": 48686,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -70,14 +70,14 @@
   },
   "777777": {
    "gen": {
-    "coarseMs": 976,
-    "readyMs": 3104,
-    "loadMs": 4743
+    "coarseMs": 339,
+    "readyMs": 1559,
+    "loadMs": 3045
    },
    "views": {
     "1高空俯瞰全島": {
      "calls": 21,
-     "tri": 43182,
+     "tri": 43376,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -85,8 +85,8 @@
      }
     },
     "2中空斜看": {
-     "calls": 11,
-     "tri": 95262,
+     "calls": 27,
+     "tri": 81299,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -94,36 +94,36 @@
      }
     },
     "3森林內地面": {
-     "calls": 48,
-     "tri": 293740,
-     "plants": 20110,
+     "calls": 49,
+     "tri": 335846,
+     "plants": 21968,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "4河邊": {
-     "calls": 70,
-     "tri": 363804,
-     "plants": 37605,
+     "calls": 76,
+     "tri": 342936,
+     "plants": 43279,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "5海岸": {
-     "calls": 34,
-     "tri": 247806,
-     "plants": 40059,
+     "calls": 35,
+     "tri": 264138,
+     "plants": 46359,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "6入口建築區": {
-     "calls": 68,
-     "tri": 293508,
-     "plants": 53765,
+     "calls": 64,
+     "tri": 329774,
+     "plants": 61426,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -133,60 +133,60 @@
   },
   "1618033": {
    "gen": {
-    "coarseMs": 382,
-    "readyMs": 2573,
-    "loadMs": 4706
+    "coarseMs": 484,
+    "readyMs": 1848,
+    "loadMs": 3410
    },
    "views": {
     "1高空俯瞰全島": {
      "calls": 21,
-     "tri": 43176,
-     "plants": 586,
+     "tri": 42840,
+     "plants": 0,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "2中空斜看": {
-     "calls": 25,
-     "tri": 106387,
-     "plants": 586,
+     "calls": 15,
+     "tri": 93056,
+     "plants": 0,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "3森林內地面": {
-     "calls": 68,
-     "tri": 405741,
-     "plants": 19761,
+     "calls": 49,
+     "tri": 231572,
+     "plants": 16544,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "4河邊": {
-     "calls": 78,
-     "tri": 328183,
-     "plants": 35802,
+     "calls": 55,
+     "tri": 315571,
+     "plants": 31063,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "5海岸": {
-     "calls": 41,
-     "tri": 232645,
-     "plants": 36865,
+     "calls": 32,
+     "tri": 231460,
+     "plants": 31846,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "6入口建築區": {
-     "calls": 59,
-     "tri": 311375,
-     "plants": 48579,
+     "calls": 67,
+     "tri": 269654,
+     "plants": 46279,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -196,14 +196,14 @@
   },
   "20261107": {
    "gen": {
-    "coarseMs": 343,
-    "readyMs": 1344,
-    "loadMs": 3188
+    "coarseMs": 282,
+    "readyMs": 1189,
+    "loadMs": 2779
    },
    "views": {
     "1高空俯瞰全島": {
      "calls": 21,
-     "tri": 42904,
+     "tri": 43084,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -211,8 +211,8 @@
      }
     },
     "2中空斜看": {
-     "calls": 12,
-     "tri": 78896,
+     "calls": 11,
+     "tri": 97468,
      "plants": 0,
      "limit": {
       "tri": 450000,
@@ -220,9 +220,9 @@
      }
     },
     "3森林內地面": {
-     "calls": 57,
-     "tri": 356914,
-     "plants": 20263,
+     "calls": 65,
+     "tri": 353948,
+     "plants": 20286,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -230,26 +230,26 @@
     },
     "4河邊": {
      "calls": 65,
-     "tri": 326323,
-     "plants": 34226,
+     "tri": 318382,
+     "plants": 34532,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "5海岸": {
-     "calls": 39,
-     "tri": 249912,
-     "plants": 36713,
+     "calls": 50,
+     "tri": 264719,
+     "plants": 37220,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "6入口建築區": {
-     "calls": 66,
-     "tri": 305994,
-     "plants": 50742,
+     "calls": 62,
+     "tri": 338132,
+     "plants": 53052,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -259,42 +259,42 @@
   },
   "31415926": {
    "gen": {
-    "coarseMs": 478,
-    "readyMs": 2442,
-    "loadMs": 4239
+    "coarseMs": 353,
+    "readyMs": 1636,
+    "loadMs": 3449
    },
    "views": {
     "1高空俯瞰全島": {
      "calls": 21,
-     "tri": 43002,
-     "plants": 0,
+     "tri": 43270,
+     "plants": 1052,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "2中空斜看": {
-     "calls": 12,
-     "tri": 95122,
-     "plants": 0,
+     "calls": 24,
+     "tri": 87705,
+     "plants": 1052,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "3森林內地面": {
-     "calls": 83,
-     "tri": 365040,
-     "plants": 21333,
+     "calls": 46,
+     "tri": 327234,
+     "plants": 17727,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "4河邊": {
-     "calls": 70,
-     "tri": 268707,
-     "plants": 34867,
+     "calls": 71,
+     "tri": 298351,
+     "plants": 39815,
      "limit": {
       "tri": 450000,
       "calls": 250
@@ -302,17 +302,17 @@
     },
     "5海岸": {
      "calls": 49,
-     "tri": 259207,
-     "plants": 36235,
+     "tri": 269317,
+     "plants": 41497,
      "limit": {
       "tri": 450000,
       "calls": 250
      }
     },
     "6入口建築區": {
-     "calls": 65,
-     "tri": 316593,
-     "plants": 53348,
+     "calls": 61,
+     "tri": 292349,
+     "plants": 57364,
      "limit": {
       "tri": 450000,
       "calls": 250

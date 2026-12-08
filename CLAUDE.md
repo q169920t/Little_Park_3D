@@ -156,6 +156,7 @@
 - 網址參數（`Game.html` 開頭 `Q_SEED`／`Q_CAPTURE`／`Q_STATS`）：`?seed=` 不登入不存檔；`?capture=1` 固定 10:00、dt＝0（時間不走）、介面隱藏、`window.__captureReady`；`?stats=1` 左上角數字。不加參數必須和以前完全一樣。
 - 工具全是 `.mjs`（`.claspignore` 已排除 `tools/**`、`node_modules/**`），`package.json` 只有開發用套件；不要把它們放進 GitHub Pages 打包。
 - `check:islands` 用 `tools/landscape/node-env.mjs` 在 Node 裡載入 Three／Island／Trees／Plants（畫布用假的），植物資料取自 `PL.debugList`（唯讀）。**Island／Plants 若新增依賴瀏覽器的東西，要同步讓 node-env 的假環境撐得住。**
+- **島的亂數流（2026-12-08 拆開）**：`Island.html` 的地標排位每一類各一條流（`RR.islets／ridge／volc／dead／plat／wet／grass／plain／lake／river`，由 seed 和名字算出；`place()` 用 `RP` 指定的流），海岸輪廓沿用 `R`。新增地標要新開一條流，不可共用，否則會移動別的地標。這次拆流是在還沒開放給任何人玩時做的，沒有舊版保護；**開放給家人之後要改，就必須照「生成凍結」處理。**
 - 樹葉、樹皮花紋的亂數（`Trees.html` 的 `MR`）是固定種子，不可改回 `Math.random()`，否則截圖每次都不同。
 - 截圖基準以 JPEG 存（公開倉庫，PNG 會讓歷史變很大）。基準含地形、植物、建築，`worldVer` 凍結後生成方式不能改，基準才有意義。
 
