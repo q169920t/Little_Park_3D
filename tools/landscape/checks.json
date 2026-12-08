@@ -10,5 +10,6 @@
   "maxGenSec": 5,
   "riverRiseTol": 1.0,
   "riverEndMaxH": 1.5,
+  "riverNarrowTol": 0.5,
   "sample": { "chunksStage12": 60, "chunksStage3": 16, "terrainStep": 25, "slopeStep": 30 }
 }

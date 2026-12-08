@@ -296,41 +296,103 @@ function build(seed){
     const lv = landV(x, z); CL[k] = lv; CH[k] = macro(x, z, false, lv);
   }
 
-  /* ---------- 4. 河：從山上往下流到海（第一條穿過台地、刻成峽谷，陡崖處自然變成瀑布） ---------- */
+  /* ---------- 4. 河：順著地勢流（景觀改造第 3 步）----------
+     在粗略圖上做「填窪 → 流向 → 集水量」：每格的水往下游最低的路走，流不出去的窪地先填平。
+     挑 3～5 個源頭，順著流向一路走到海；後面的河流到前面的河就併進去（支流）。
+     水面高度每走一步只降不升；河寬、谷寬照集水量算（下游一定比上游寬）。河經過湖就在湖邊斷開，再從湖的出口接出去。
+     第一條河：先在台地上預刻一條峽谷走廊（只影響流向），讓水穿過台地、刻成峽谷。 */
   const rivers = [];
-  const avoid = [...lakes.map(l => ({ x: l.x, z: l.z, r: l.r + 30 })), ...plains.map(p => ({ x: p.x, z: p.z, r: p.r1 + 8 })), { x: V.x, z: V.z, r: V.r * 0.8 }, { x: D.x, z: D.z, r: D.r * 0.95 }];
-  function walk(src, targets, id){
-    let px = src.x, pz = src.z, ti = 0, th = Math.atan2(targets[0].z - pz, targets[0].x - px), lv = macro(px, pz, false) - 0.9;
-    const pts = [], STEP = 8;
-    for (let i = 0; i < 700; i++){
-      const hh = macro(px, pz, false), cw = 1 - sstep(0.7, 0.95, ell(T, px, pz)), can = id === 0 ? cw : 0;
-      lv = Math.min(lv - (0.03 + 0.5 * can), hh - 0.9);
-      const w = 3.5 + 4.5 * Math.min(1, i / 250);
-      pts.push({ x: px, z: pz, lv: Math.max(lv, -0.25), w, wh: lerp(w + 7, 62, can) });
-      if (hh < 0.15 && i > 5) break;
-      const tg = targets[ti];
-      if (Math.hypot(tg.x - px, tg.z - pz) < 70 && ti < targets.length - 1) ti++;
-      const want = Math.atan2(targets[ti].z - pz, targets[ti].x - px);
-      th += clamp(angD(want, th), -0.1, 0.1) + nE(i * 0.11 + id * 17, 7.7) * 0.2;
-      for (const o of avoid){
-        const ox = px - o.x, oz = pz - o.z, od = Math.hypot(ox, oz);
-        if (od < o.r){ const away = Math.atan2(oz, ox), da = angD(away, th); th += da * 0.35 * (1 - od / o.r); }
-      }
-      px += Math.cos(th) * STEP; pz += Math.sin(th) * STEP;
-    }
-    const n = pts.length, e = pts[n - 1], q = pts[Math.max(0, n - 2)], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
-    pts.push({ x: e.x + dx / l * 20, z: e.z + dz / l * 20, lv: -0.25, w: e.w, wh: e.wh });
-    return pts;
-  }
   {
-    const Rv = RR.river, nr = 3 + Math.floor(Rv() * 3), P = ridge.pts;
-    // 第一條：從離台地最近的山峰出發，穿過台地
+    const N = CNV, NN = N * N, RV = RR.river, P = ridge.pts;
+    const kOf = (x, z) => clamp(Math.round((z + HALF) / CS), 0, N - 1) * N + clamp(Math.round((x + HALF) / CS), 0, N - 1);
+    const xOf = k => -HALF + (k % N) * CS, zOf = k => -HALF + Math.floor(k / N) * CS;
+    // 流向用的地面：平原墊高當分水嶺（河不穿過建築平原與入口區）
+    const Z = new Float64Array(NN); for (let k = 0; k < NN; k++) Z[k] = CH[k];
+    for (const p of plains){
+      const m = p.r1 + 14, i0 = Math.max(0, Math.floor((p.x - m + HALF) / CS)), i1 = Math.min(N - 1, Math.ceil((p.x + m + HALF) / CS)), j0 = Math.max(0, Math.floor((p.z - m + HALF) / CS)), j1 = Math.min(N - 1, Math.ceil((p.z + m + HALF) / CS));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++){ const d = Math.hypot(-HALF + i * CS - p.x, -HALF + j * CS - p.z); if (d < m) Z[j * N + i] += 10 * (1 - sstep(p.r0, m, d)); }
+    }
+    // 第一條河：從離台地最近的山峰往台地走，穿過台地往海的方向出去
     let pk = P[0], bd = 1e9; for (const p of P){ const d = Math.hypot(p.x - T.x, p.z - T.z); if (d < bd){ bd = d; pk = p; } }
-    const ta = Math.atan2(T.z, T.x), toT = Math.atan2(T.z - pk.z, T.x - pk.x);
-    rivers.push(walk({ x: pk.x + Math.cos(toT) * 90, z: pk.z + Math.sin(toT) * 90 }, [{ x: T.x, z: T.z }, pol(ta, 3000)], 0));
-    for (let i = 1; i < nr; i++){
-      const p = P[(i * 2 + 1) % 5], a = Rv() * 6.283, sa = Math.atan2(p.z, p.x) + (Rv() - 0.5) * 1.2;
-      rivers.push(walk({ x: p.x + Math.cos(a) * 110, z: p.z + Math.sin(a) * 110 }, [pol(sa, 3000)], i));
+    const dp = Math.hypot(pk.x - T.x, pk.z - T.z) || 1, ux = (pk.x - T.x) / dp, uz = (pk.z - T.z) / dp, ta = Math.atan2(T.z, T.x);
+    let ex = Math.cos(ta), ez = Math.sin(ta); if (ex * ux + ez * uz > 0.3){ ex = -ux; ez = -uz; }
+    const SRC = { x: T.x + ux * Math.min(dp, 380), z: T.z + uz * Math.min(dp, 380) }, EXIT = { x: T.x + ex * 340, z: T.z + ez * 340 };
+    const cor = [SRC, { x: T.x, z: T.z }, EXIT];
+    for (let s = 0; s < 2; s++){
+      const a = cor[s], b = cor[s + 1], vx = b.x - a.x, vz = b.z - a.z, l2 = vx * vx + vz * vz, m = 60;
+      const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - m + HALF) / CS)), i1 = Math.min(N - 1, Math.ceil((Math.max(a.x, b.x) + m + HALF) / CS)), j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - m + HALF) / CS)), j1 = Math.min(N - 1, Math.ceil((Math.max(a.z, b.z) + m + HALF) / CS));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++){
+        const x = -HALF + i * CS, z = -HALF + j * CS, t = clamp(((x - a.x) * vx + (z - a.z) * vz) / l2, 0, 1), d = Math.hypot(x - a.x - vx * t, z - a.z - vz * t);
+        if (d < m) Z[j * N + i] -= 10 * (1 - sstep(8, m, d));
+      }
+    }
+    // 填窪（priority-flood，Barnes 2014）：海是出口；每格記下「從哪一格流過來發現它」＝它的下游
+    const Zf = new Float64Array(NN), par = new Int32Array(NN).fill(-1), seen = new Uint8Array(NN), order = new Int32Array(NN), hp = new Int32Array(NN); let hn = 0, no = 0;
+    const hpush = k => { let i = hn++; while (i > 0){ const p = (i - 1) >> 1; if (Zf[hp[p]] <= Zf[k]) break; hp[i] = hp[p]; i = p; } hp[i] = k; };
+    const hpop = () => { const top = hp[0], k = hp[--hn]; let i = 0; for (;;){ let c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && Zf[hp[c + 1]] < Zf[hp[c]]) c++; if (Zf[hp[c]] >= Zf[k]) break; hp[i] = hp[c]; i = c; } hp[i] = k; return top; };
+    for (let k = 0; k < NN; k++) if (CH[k] < 0.3){ Zf[k] = Z[k]; par[k] = -2; seen[k] = 1; hpush(k); }
+    const DX = [1, -1, 0, 0, 1, 1, -1, -1], DZ = [0, 0, 1, -1, 1, -1, 1, -1], EPS = 0.002;
+    while (hn){
+      const c = hpop(); order[no++] = c; const ci = c % N, cj = (c - ci) / N;
+      for (let q = 0; q < 8; q++){
+        const ni = ci + DX[q], nj = cj + DZ[q]; if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+        const n = nj * N + ni; if (seen[n]) continue; seen[n] = 1; par[n] = c; Zf[n] = Math.max(Z[n], Zf[c] + EPS); hpush(n);
+      }
+    }
+    // 集水量：每格累加上游流過來的格數（後發現的先加到先發現的）
+    const A = new Float32Array(NN).fill(1);
+    for (let n = no - 1; n >= 0; n--){ const c = order[n], p = par[c]; if (p >= 0) A[p] += A[c]; }
+    // 挑源頭、順著流向走
+    const net = new Uint8Array(NN), traces = [];
+    const trace = (k0, id) => {
+      const cells = []; let k = k0, join = false;
+      for (let n = 0; n < 6000; n++){
+        if (net[k]){ cells.push(k); join = true; break; }
+        net[k] = id + 1; cells.push(k);
+        const p = par[k]; if (p < 0) break; k = p;
+      }
+      return { cells, join, id };
+    };
+    const bad = (x, z) => Math.hypot(x - V.x, z - V.z) < V.r * 0.9 || Math.hypot(x - D.x, z - D.z) < D.r * 1.0 || CL[kOf(x, z)] < 0.05;
+    const nr = 3 + Math.floor(RV() * 3);
+    { const t = trace(kOf(SRC.x, SRC.z), 0); if (t.cells.length > 8) traces.push(t); }
+    for (let n = 0; traces.length < nr && n < 16; n++){
+      const p = P[(n * 2 + 1) % 5], a = RV() * 6.283, x = p.x + Math.cos(a) * 110, z = p.z + Math.sin(a) * 110;
+      if (bad(x, z)) continue;
+      const k0 = kOf(x, z); if (net[k0]) continue;
+      const t = trace(k0, traces.length); if (t.cells.length > 20) traces.push(t); else for (const k of t.cells) if (net[k] === traces.length + 1) net[k] = 0;
+    }
+    // 水面高度（由上游往下游算：每格 ≤ 地面−0.9、≤ 所有上游−一點點；峽谷段降得快；湖面＝湖的水面高）
+    const cells = []; for (let k = 0; k < NN; k++) if (net[k]) cells.push(k);
+    cells.sort((a, b) => A[a] - A[b]);
+    const lvC = new Float32Array(NN), best = new Float32Array(NN).fill(1e9), canC = new Float32Array(NN), lkC = new Int16Array(NN).fill(-1);
+    for (const k of cells){
+      const x = xOf(k), z = zOf(k);
+      if (net[k] === 1) canC[k] = 1 - sstep(0.7, 0.95, ell(T, x, z));
+      for (let li = 0; li < lakes.length; li++){ const l = lakes[li], dx = x - l.x, dz = z - l.z; if (Math.abs(dx) < l.r * 1.5 && Math.abs(dz) < l.r * 1.5 && Math.hypot(dx, dz) < l.rf(Math.atan2(dz, dx)) + 3){ lkC[k] = li; break; } }
+    }
+    for (const k of cells){
+      const base = lkC[k] >= 0 ? lakes[lkC[k]].lv : CH[k] - 0.9, lv = Math.min(base, best[k]); lvC[k] = lv;
+      const p = par[k];
+      if (p >= 0 && net[p]){ const ci = k % N, pi = p % N, d = (ci !== pi && Math.floor(k / N) !== Math.floor(p / N)) ? CS * 1.4142 : CS; best[p] = Math.min(best[p], lv - d * (0.03 + 0.5 * canC[p]) / 8); }
+    }
+    // 輸出成折線：在湖裡的格子不畫，河在湖邊斷開、從出口接出去；位置平滑兩次（格子走法有鋸齒）
+    for (const t of traces){
+      const runs = []; let cur = [];
+      for (const k of t.cells){ if (lkC[k] >= 0){ if (cur.length){ cur.push(k); runs.push(cur); cur = []; } } else cur.push(k); }
+      if (cur.length) runs.push(cur);
+      runs.forEach((run, ri) => {
+        if (run.length < 6) return;
+        let X = run.map(xOf), Zs = run.map(zOf);
+        for (let it = 0; it < 3; it++){ const X2 = X.slice(), Z2 = Zs.slice(); for (let i = 1; i < run.length - 1; i++){ X2[i] = (X[i - 1] + 2 * X[i] + X[i + 1]) / 4; Z2[i] = (Zs[i - 1] + 2 * Zs[i] + Zs[i + 1]) / 4; } X = X2; Zs = Z2; }
+        const pts = run.map((k, i) => { const w = Math.min(11, 2.5 + 0.11 * Math.sqrt(A[k])); return { x: X[i], z: Zs[i], lv: Math.max(lvC[k], -0.25), w, wh: lerp(w + 7, 62, canC[k]) }; });
+        
+        if (!t.join && ri === runs.length - 1 && lkC[run[run.length - 1]] < 0){
+          const n = pts.length, e = pts[n - 1], q = pts[n - 2], dx = e.x - q.x, dz = e.z - q.z, l = Math.hypot(dx, dz) || 1;
+          pts.push({ x: e.x + dx / l * 20, z: e.z + dz / l * 20, lv: -0.25, w: e.w, wh: e.wh });
+        }
+        rivers.push(pts);
+      });
     }
   }
   const RD = new Float32Array(CNV * CNV).fill(1e4), RLV = new Float32Array(CNV * CNV), RW = new Float32Array(CNV * CNV), RWH = new Float32Array(CNV * CNV);

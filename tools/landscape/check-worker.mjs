@@ -34,17 +34,19 @@ function checkIsland(seed){
   if (types < C.minLandTypes) fail('地形類型不足', `${types} 種`);
   if (build * st * st < C.minBuildableM2) fail('可建造面積不足', `${Math.round(build * st * st)} 平方公尺`);
   // --- 河流：高度往下游不上升、流到海或湖 ---
-  let riseBad = 0, endBad = 0, maxRise = 0;
+  let riseBad = 0, endBad = 0, maxRise = 0, narrowBad = 0;
   f.rivers.forEach((pts, ri) => {
     for (let k = 1; k < pts.length; k++) if (pts[k].lv > pts[k - 1].lv + 1e-6) riseBad++;
     const bed = pts.map(p => W.hAt(p.x, p.z));
     for (let k = 10; k < bed.length; k++){ const rise = bed[k] - bed[k - 10]; if (rise > maxRise) maxRise = rise; if (rise > C.riverRiseTol) riseBad++; }
     const e = pts[pts.length - 1], eh = W.hAt(e.x, e.z), wt = W.waterAt(e.x, e.z).t;
-    if (eh > C.riverEndMaxH && wt !== 1 && wt !== 3) endBad++;
+    if (eh > C.riverEndMaxH && wt !== 1 && wt !== 2 && wt !== 3) endBad++;   // 2＝流進另一條河（支流匯合）
+    for (let k = 10; k < pts.length; k += 1) if (pts[k].w < pts[k - 10].w - C.riverNarrowTol) narrowBad++;
   });
   res.stats.rivers = f.rivers.length; res.stats.riverMaxRise = +maxRise.toFixed(2);
   if (riseBad) fail('河流斷流', `水面或河床往下游上升 ${riseBad} 處（最大 ${maxRise.toFixed(1)} 公尺）`);
   if (endBad) fail('河流斷流', `${endBad} 條沒有流到海或湖`);
+  if (narrowBad) fail('河寬變窄', `${narrowBad} 處河寬往下游變窄超過 ${C.riverNarrowTol} 公尺`);
   // --- 植物：抽樣區塊 ---
   const PL = PK.plants.build(W, {}), rr = rngOf(seed ^ 0x5bd1e995), CHK = PK.budget.plants.chunk, NC = Math.round(W.SIZE / CHK);
   const cand = []; for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++){ const cx = -H + (i + 0.5) * CHK, cz = -H + (j + 0.5) * CHK; if (W.hAt(cx, cz) > 0.5 && W.waterAt(cx, cz).t !== 3 && W.zone(cx, cz) !== 0) cand.push([i, j]); }
