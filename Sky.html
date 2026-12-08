@@ -20,6 +20,7 @@ const KEYS = [
   K(1170, 0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0B1630', '#22345A', '#22324E', 0.9,  1.15, 1),
   K(1440, 0.62, '#9DB2E0', 0.62, '#4A6094', '#1E2A26', '#0A1530', '#22345A', '#22324E', 0.9,  1.15, 1)
 ];
+const OC = { sun: C('#E4E6E8'), top: C('#8F9BA3'), hor: C('#B9C1C5'), hem: C('#C8D0D6') };   // 陰天用的灰白
 const MOON = new THREE.Vector3(-0.45, 0.78, -0.45).normalize();
 function create(scene, renderer, sun, hemi){
   // 天空：一個跟著鏡頭走的大球，上下漸層＋太陽附近的光暈
@@ -58,16 +59,24 @@ function create(scene, renderer, sun, hemi){
     sun.intensity = L(a.sun, b.sun); sun.color.copy(a.sunC).lerp(b.sunC, t);
     hemi.intensity = L(a.hemi, b.hemi); hemi.color.copy(a.hs).lerp(b.hs, t); hemi.groundColor.copy(a.hg).lerp(b.hg, t);
     U.top.value.copy(a.top).lerp(b.top, t); U.hor.value.copy(a.hor).lerp(b.hor, t); U.bot.value.copy(a.fog).lerp(b.fog, t);
+    if (PK.weather === 'overcast'){   // 陰天（驗收用）：太陽變弱、天空與霧灰白、霧變濃；亮度跟著白天程度（夜晚不變）
+      const g = 1 - L(a.night, b.night);
+      sun.intensity *= 1 - 0.7 * g; hemi.intensity *= 1 + 0.25 * g; sun.color.lerp(OC.sun, 0.6 * g);
+      U.top.value.lerp(OC.top, 0.8 * g); U.hor.value.lerp(OC.hor, 0.8 * g); U.bot.value.lerp(OC.hor, 0.8 * g);
+      hemi.color.lerp(OC.hem, 0.5 * g);
+    }
     U.bot.value.lerp(U.hor.value, 0.55);   // 霧色偏向地平線色：遠景融進天空、不會在地平線留一條色帶（空氣透視）
     if (scene.fog) scene.fog.color.copy(U.bot.value);
     scene.background = U.bot.value;
     renderer.toneMappingExposure = L(a.exp, b.exp);
-    st.night = L(a.night, b.night); st.fk = L(a.fk, b.fk);
+    st.night = L(a.night, b.night); st.fk = L(a.fk, b.fk) * (PK.weather === 'overcast' ? 1 - 0.4 * (1 - st.night) : 1);
     stars.material.opacity = Math.max(0, st.night - 0.3) / 0.7 * 0.9;
     // 太陽從東邊升起、西邊落下；晚上換成月光（方向固定在高處）
     const ang = (min - 360) / 720 * Math.PI, el = Math.sin(ang);
     tmpS.set(Math.cos(ang) * 0.92, el, 0.38).normalize();
     U.sunDir.value.copy(tmpS); U.sunCol.value.copy(sun.color).multiplyScalar(Math.max(0, Math.min(1, el * 4 + 0.3)) * (1 - st.night));
+    const lowSun = 1 - PK.util.sstep(0.0, 0.45, Math.abs(el));   // 太陽低（晨昏）高度霧更明顯；陰天也加濃（Air.html）
+    PK.air.value.x = 0.55 + 0.75 * lowSun * (1 - st.night * 0.6) + (PK.weather === 'overcast' ? 0.35 : 0);
     const dayK = PK.util.sstep(-0.06, 0.1, el);
     st.dir.copy(MOON).lerp(tmpS, dayK); st.dir.y = Math.max(st.dir.y, 0.14); st.dir.normalize();
     return st;

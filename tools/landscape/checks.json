@@ -5,7 +5,10 @@
   "speciesMaxShare": 0.45,
   "treeHMedMin": 15,
   "treeNNMedMin": 7,
-  "snagShare": [0.02, 0.05],
+  "snagShare": [
+    0.02,
+    0.05
+  ],
   "speciesMinCount": 30,
   "minLandTypes": 6,
   "landTypeMinShare": 0.002,
@@ -14,5 +17,13 @@
   "riverRiseTol": 1.0,
   "riverEndMaxH": 1.5,
   "riverNarrowTol": 0.5,
-  "sample": { "chunksStage12": 60, "chunksStage3": 16, "terrainStep": 25, "slopeStep": 30 }
+  "sample": {
+    "chunksStage12": 60,
+    "chunksStage3": 16,
+    "terrainStep": 25,
+    "slopeStep": 30
+  },
+  "treeGridRMax": 0.2,
+  "treeAxisMax": 0.33,
+  "gridMinTrees": 300
 }

@@ -5,6 +5,7 @@ const C = workerData.checks;
 const env = loadEnv(), PK = env.PK;
 const rngOf = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const AQUA = new Set(['reed', 'weed']);
+const SUNK = new Set(['boulder', 'log', 'branch']);   // 故意埋進地面一點的地面物件（浮空檢查放寬）
 const TREE_LAYERS = new Set(['tall', 'mid']);
 const bad = x => !Number.isFinite(x);
 function checkIsland(seed){
@@ -51,7 +52,7 @@ function checkIsland(seed){
   const PL = PK.plants.build(W, {}), rr = rngOf(seed ^ 0x5bd1e995), CHK = PK.budget.plants.chunk, NC = Math.round(W.SIZE / CHK);
   const cand = []; for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++){ const cx = -H + (i + 0.5) * CHK, cz = -H + (j + 0.5) * CHK; if (W.hAt(cx, cz) > 0.5 && W.waterAt(cx, cz).t !== 3 && W.zone(cx, cz) !== 0) cand.push([i, j]); }
   for (let k = cand.length - 1; k > 0; k--){ const q = Math.floor(rr() * (k + 1)); [cand[k], cand[q]] = [cand[q], cand[k]]; }
-  const sp = { tree: {}, low: {}, ground: {} }, heights = [], nn = new Array(12).fill(0); let nTot = 0, floatN = 0, waterN = 0, worstFloat = 0, nTree = 0;
+  const sp = { tree: {}, low: {}, ground: {} }, heights = [], nn = new Array(12).fill(0), ph = { cx: 0, sx: 0, cz: 0, sz: 0, n: 0 }, ax = { axis: 0, n: 0 }; let nTot = 0, floatN = 0, waterN = 0, worstFloat = 0, nTree = 0;
   const grp = l => TREE_LAYERS.has(l) ? 'tree' : l === 'low' ? 'low' : 'ground';
   const take = (arr, stage) => { for (const p of arr){
       nTot++;
@@ -59,7 +60,7 @@ function checkIsland(seed){
       const h = W.hAt(p.x, p.z), w = W.waterAt(p.x, p.z);
       if (AQUA.has(p.k)){ if (!w.t && h > 3) { /* 水草長在陸地高處 */ } }
       else {
-        const d = Math.abs(p.y - h); if (d > worstFloat) worstFloat = d; if (d > C.floatTol) floatN++;
+        const d = Math.abs(p.y - h), tol = SUNK.has(p.k) ? C.floatTol + 0.35 : C.floatTol; if (d > worstFloat && !SUNK.has(p.k)) worstFloat = d; if (d > tol) floatN++;   // 大石頭、倒木故意往下埋 0.05～0.25 公尺
         if (w.t && w.lv > h + 0.02) waterN++;
       }
       const g = grp(p.layer), m = sp[g]; m[p.k] = (m[p.k] || 0) + 1;
@@ -71,15 +72,20 @@ function checkIsland(seed){
     if (n < C.sample.chunksStage3) take(PL.debugList(i, j, 3), 3);
     // 樹高、樹與最近鄰樹的距離
     const g = PL.treeChunk(i, j); let r; while (!(r = g.next()).done); const T = r.value.filter(t => t.key !== 'fern'); nTree += T.length;   // 第 4 步起「樹高」「樹距」只算高層樹（筆筒樹是中層，另外不算）
-    for (const t of T) heights.push(t.h);
+    for (const t of T){ heights.push(t.h); const a = t.x / 10 * 6.283185307179586, b = t.z / 10 * 6.283185307179586; ph.cx += Math.cos(a); ph.sx += Math.sin(a); ph.cz += Math.cos(b); ph.sz += Math.sin(b); ph.n++; }   // 規律度之一：位置對 10 公尺格的相位（大樹的格點用 10 公尺格；亂分布時 R≈0）
     const cell = 10, grid = new Map(); for (const t of T){ const k = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell); (grid.get(k) || grid.set(k, []).get(k)).push(t); }
-    for (const t of T){ let b = 1e9; const cx = Math.floor(t.x / cell), cz = Math.floor(t.z / cell);
-      for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++){ const a = grid.get((cx + dx) + ',' + (cz + dz)); if (a) for (const o of a) if (o !== t){ const d = Math.hypot(o.x - t.x, o.z - t.z); if (d < b) b = d; } }
+    for (const t of T){ let b = 1e9, bo = null; const cx = Math.floor(t.x / cell), cz = Math.floor(t.z / cell);
+      for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++){ const a = grid.get((cx + dx) + ',' + (cz + dz)); if (a) for (const o of a) if (o !== t){ const d = Math.hypot(o.x - t.x, o.z - t.z); if (d < b){ b = d; bo = o; } } }
+      if (bo){ const ang = (Math.atan2(bo.z - t.z, bo.x - t.x) * 180 / Math.PI % 90 + 90) % 90; ax.n++; if (ang < 10 || ang > 80) ax.axis++; }   // 規律度之二：最近鄰的方向若集中在 0°／90°（沿格線）就是格子感
       if (b < 1e8) nn[Math.min(11, Math.floor(b / 2))]++; else nn[11]++; }
   }
   try { PL.dispose(); } catch (e) {}
   res.stats.sampleChunks = nA; res.stats.plants = nTot; res.stats.trees = nTree;
   res.stats.species = sp; res.stats.treeH = heights.sort((a, b) => a - b).filter((_, i, a) => i % Math.max(1, Math.floor(a.length / 40)) === 0).map(v => +v.toFixed(1)); res.stats.treeNN = nn;
+  const Rg = ph.n ? Math.max(Math.hypot(ph.cx, ph.sx), Math.hypot(ph.cz, ph.sz)) / ph.n : 0, axF = ax.n ? ax.axis / ax.n : 0;   // 亂分布時：R≈1/√n；沿格線的最近鄰占比≈22%（±10° 共 20°／90°）
+  res.stats.treeGridR = +Rg.toFixed(3); res.stats.treeAxisFrac = +axF.toFixed(3); res.stats.treePhase = ph; res.stats.treeAxis = ax;
+  if (ph.n >= C.gridMinTrees && Rg > C.treeGridRMax) fail('大樹格點規律', `位置對 10 公尺格的規律度 R＝${Rg.toFixed(2)}（上限 ${C.treeGridRMax}）`);
+  if (ax.n >= C.gridMinTrees && axF > C.treeAxisMax) fail('大樹格點規律', `最近鄰沿格線的占比 ${(axF * 100).toFixed(0)}%（上限 ${C.treeAxisMax * 100}%）`);
   res.stats.maxFloat = +worstFloat.toFixed(2);
   if (floatN) fail('樹穿地／浮空', `${floatN} 株離地超過 ${C.floatTol} 公尺（最大 ${worstFloat.toFixed(2)}）`);
   res.stats.waterShare = +(waterN / Math.max(1, nTot)).toFixed(5);

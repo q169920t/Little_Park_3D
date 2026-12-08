@@ -17,11 +17,15 @@ const SKEY = 'little-park-settings';
 /* 景觀改造工具用的網址參數（不加參數＝遊戲完全照舊）：
    ?seed=數字    用指定種子看島（不登入、不存檔）
    ?capture=1    截圖模式：固定 10:00、動畫全停、隱藏介面，畫面準備好後 window.__captureReady = true
-   ?stats=1      左上角顯示 FPS、繪製次數、三角形數、植物數量（可在 iPhone 上看） */
+   ?stats=1      左上角顯示 FPS、繪製次數、三角形數、植物數量（可在 iPhone 上看）
+   ?min=360      截圖模式的固定畫面時間（一天中的第幾分鐘，預設 600＝10:00）；只在 ?capture=1 時有效
+   ?weather=overcast  陰天燈光預設（太陽變弱、天空灰白、霧變濃），只給驗收用，不是正式天氣系統 */
 const QP = new URLSearchParams(location.search);
 const Q_SEED = Math.floor(+QP.get('seed')) > 0 ? Math.min(2147483646, Math.floor(+QP.get('seed'))) : 0;
 const Q_CAPTURE = QP.get('capture') === '1', Q_STATS = QP.get('stats') === '1', Q_NOLOGIN = !!Q_SEED || Q_CAPTURE;
 if (Q_CAPTURE) document.body.classList.add('capture');
+const Q_MIN = Q_CAPTURE && QP.get('min') !== null && isFinite(+QP.get('min')) ? Math.max(0, Math.min(1439, Math.floor(+QP.get('min')))) : 600;
+PK.weather = QP.get('weather') === 'overcast' ? 'overcast' : '';
 const SET = (() => { let o = null; try { o = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} return Object.assign({ gfx: 'hi', fps: true }, o || {}); })();
 const setSave = () => { try { localStorage.setItem(SKEY, JSON.stringify(SET)); } catch (e) {} };
 
@@ -129,7 +133,7 @@ function buildIsland(seed){
   W = PK.island.build(seed); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
   BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV, px: () => renderer.domElement.height }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
-  PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
+  PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside, excludeBig: BD.bigExclude }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
   DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
   cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
@@ -1418,7 +1422,7 @@ window.addEventListener('resize', placeHome);
 $id('fps').hidden = !SET.fps;
 // 登入前先放一座展示用的島當背景（不存檔）；這台記得玩家的話直接讀他的島，不用多蓋一座
 S = newPark(); S.seed = Q_SEED || 20261107; S.time = 600;
-if (Q_CAPTURE){ VIEW.lock = true; VIEW.min = 600; }
+if (Q_CAPTURE){ VIEW.lock = true; VIEW.min = Q_MIN; }
 { const rem = Q_NOLOGIN ? null : readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); if (!Q_NOLOGIN) showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）

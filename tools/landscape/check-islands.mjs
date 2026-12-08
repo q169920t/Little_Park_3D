@@ -28,7 +28,7 @@ await new Promise(ok => {
 });
 console.log();
 results.sort((a, b) => seeds.indexOf(a.seed) - seeds.indexOf(b.seed));
-const KINDS = ['樹穿地／浮空', '植物長在水裡', '河流斷流', '植物單一', '地面有草', '地形類型不足', '可建造面積不足', '數值錯誤', '生成太慢'];
+const KINDS = ['樹穿地／浮空', '植物長在水裡', '河流斷流', '植物單一', '地面有草', '地形類型不足', '可建造面積不足', '數值錯誤', '生成太慢', '大樹格點規律'];
 const failBy = Object.fromEntries(KINDS.map(k => [k, results.filter(r => r.fails.some(f => f.k === k))]));
 const passed = results.filter(r => !r.fails.length).length;
 // 統計：把每座島的分布加總

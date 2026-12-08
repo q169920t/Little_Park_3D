@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import { HERE, arg, flag, need } from './lib.mjs';
+import { folderStats } from './colorstats.mjs';
 const jpeg = need('jpeg-js');
 const OUT = path.join(HERE, 'output'), BASE = path.join(HERE, 'baseline');
 const latest = arg('--dir') ? path.resolve(arg('--dir')) : (fs.existsSync(OUT) ? fs.readdirSync(OUT).filter(d => fs.existsSync(path.join(OUT, d, 'metrics.json'))).sort().map(d => path.join(OUT, d)).pop() : null);
@@ -19,10 +20,11 @@ const pm = (await import('pixelmatch')).default;
 const dec = f => jpeg.decode(fs.readFileSync(f), { useTArray: true });
 const mNew = JSON.parse(fs.readFileSync(path.join(latest, 'metrics.json'))), mOld = JSON.parse(fs.readFileSync(path.join(BASE, 'metrics.json')));
 const diffDir = path.join(latest, 'diff'); fs.mkdirSync(diffDir, { recursive: true });
-const rows = [], files = fs.readdirSync(BASE).filter(f => f.endsWith('.jpg')).sort();
+const rows = [], files = [...new Set([...fs.readdirSync(BASE), ...fs.readdirSync(latest)].filter(f => f.endsWith('.jpg')))].sort();   // 新增的組（晨、昏、陰天）還沒有基準時只顯示新圖
 let worst = 0;
 for (const f of files){
   const nf = path.join(latest, f);
+  if (!fs.existsSync(path.join(BASE, f))){ rows.push({ f, noBase: true }); continue; }
   if (!fs.existsSync(nf)){ rows.push({ f, miss: true }); continue; }
   const a = dec(path.join(BASE, f)), b = dec(nf);
   if (a.width !== b.width || a.height !== b.height){ rows.push({ f, size: true }); continue; }
@@ -32,6 +34,14 @@ for (const f of files){
   const pct = n / (a.width * a.height) * 100; worst = Math.max(worst, pct);
   rows.push({ f, pct });
 }
+// 顏色統計（5-1）：只看 10:00 那一組（檔名沒有 @）；有 reference/ 照片時多一列
+const splitDir = (dir, keep) => { const t = path.join(latest, '_cs_' + keep); fs.rmSync(t, { recursive: true, force: true }); fs.mkdirSync(t); for (const f of fs.readdirSync(dir)) if (/\.jpg$/.test(f) && !f.includes('@')) fs.copyFileSync(path.join(dir, f), path.join(t, f)); return t; };
+const csOld = folderStats(splitDir(BASE, 'old')), csNew = folderStats(splitDir(latest, 'new'));
+const REF = path.join(HERE, 'reference'), refImgs = fs.existsSync(REF) ? fs.readdirSync(REF).filter(f => /\.jpe?g$/i.test(f)) : [];
+const csRef = refImgs.length ? folderStats(REF)['全部'] : null;
+const f2 = (x, d = 2) => x == null ? '-' : x.toFixed(d);
+const csRows = Object.keys(csNew).map(c => { const o = csOld[c] || {}, n = csNew[c]; return `<tr><td>${c}</td><td>${f2(o.hue, 1)}° → <b>${f2(n.hue, 1)}°</b></td><td>${f2(o.sat)} → <b>${f2(n.sat)}</b></td><td>${f2(o.val)} → <b>${f2(n.val)}</b></td><td>${f2(o.score, 0)} → <b>${f2(n.score, 0)}</b></td></tr>`; }).join('')
+  + (csRef ? `<tr><td><i>參考照片（${refImgs.length} 張）</i></td><td>${f2(csRef.hue, 1)}°</td><td>${f2(csRef.sat)}</td><td>${f2(csRef.val)}</td><td>${f2(csRef.score, 0)}</td></tr>` : '');
 const rel = p => path.relative(latest, p).split(path.sep).map(encodeURIComponent).join('/');
 const num = (n) => n >= 10000 ? (n / 10000).toFixed(1) + ' 萬' : String(n);
 const delta = (a, b) => { if (a === b) return '<span class=ok>不變</span>'; const p = (b - a) / (a || 1) * 100; return `<span class="${b > a ? 'up' : 'dn'}">${p > 0 ? '+' : ''}${p.toFixed(1)}%</span>`; };
@@ -45,7 +55,7 @@ for (const seed of Object.keys(mNew.seeds)){
   }
 }
 const genRows = Object.keys(mNew.seeds).map(s => { const n = mNew.seeds[s].gen, o = (mOld.seeds[s] || {}).gen || {}; return `<tr><td>${s}</td><td>${o.coarseMs ?? '-'} → <b>${n.coarseMs}</b> 毫秒</td><td>${o.readyMs ?? '-'} → <b>${n.readyMs}</b> 毫秒</td></tr>`; }).join('');
-const card = r => r.miss || r.size ? `<section><h3>${r.f}</h3><p class=red>${r.miss ? '這次沒有拍到這張' : '圖片大小不同，無法比對'}</p></section>` :
+const card = r => r.noBase ? `<section><h3>${r.f.replace('.jpg', '')} <span class="pct yel">新增，還沒有基準</span></h3><div class=three><figure><img loading=lazy src="${rel(path.join(latest, r.f))}"><figcaption>這次</figcaption></figure></div></section>` : r.miss || r.size ? `<section><h3>${r.f}</h3><p class=red>${r.miss ? '這次沒有拍到這張' : '圖片大小不同，無法比對'}</p></section>` :
   `<section><h3>${r.f.replace('.jpg', '')} <span class="pct ${r.pct > 5 ? 'red' : r.pct > 0.1 ? 'yel' : 'ok'}">差異 ${r.pct.toFixed(2)}%</span></h3>
    <div class=three><figure><img loading=lazy src="${rel(path.join(BASE, r.f))}"><figcaption>改造前（基準）</figcaption></figure><figure><img loading=lazy src="${rel(path.join(latest, r.f))}"><figcaption>改造後（這次）</figcaption></figure><figure><img loading=lazy src="${rel(path.join(diffDir, r.f))}"><figcaption>差異（紅色＝不同）</figcaption></figure></div></section>`;
 const html = `<!doctype html><meta charset=utf-8><title>景觀比對報告</title><style>
@@ -54,6 +64,7 @@ body{font:15px/1.5 system-ui,"Noto Sans TC",sans-serif;margin:20px;background:#f
 .red{color:#C64A36;font-weight:700}.yel{color:#a67c10}.ok{color:#2a7a4b}.up{color:#C64A36}.dn{color:#2a7a4b}.pct{font-size:14px;margin-left:10px}td.red{background:#fbe9e5}td.yel{background:#fbf3dc}</style>
 <h1>景觀比對報告</h1><p>改造前＝baseline（${mOld.time.slice(0, 16).replace('T', ' ')}）；改造後＝${path.basename(latest)}。最大差異 <b>${worst.toFixed(2)}%</b>。紅字＝超過預算（只警告，不擋）；黃字＝超過預算 80%。</p>
 <h2>數字前後對照（高畫質、含影子重畫）</h2><table><tr><th>種子</th><th>鏡頭</th><th>繪製次數（上限 ${Object.values(mNew.seeds)[0] ? Object.values(Object.values(mNew.seeds)[0].views)[0].limit.calls : ''}）</th><th>三角形（上限 ${Object.values(mNew.seeds)[0] ? num(Object.values(Object.values(mNew.seeds)[0].views)[0].limit.tri) : ''}）</th><th>植物實例</th></tr>${metricRows}</table>
+<h2>顏色統計（綠色像素＝植物與草地；色相越小越黃，鮮豔度＝飽和度，偏黃偏灰分數越高越像真實森林）</h2><table><tr><th>鏡頭</th><th>綠色色相</th><th>綠色鮮豔度</th><th>綠色亮度</th><th>偏黃偏灰分數</th></tr>${csRows}</table>
 <h2>生成耗時</h2><table><tr><th>種子</th><th>粗略全島圖</th><th>開機到看見島</th></tr>${genRows}</table>
 <h2>每張圖</h2>${rows.map(card).join('')}`;
 fs.writeFileSync(path.join(latest, 'report.html'), html);
