@@ -61,7 +61,7 @@ function create(scene, renderer, sun, hemi){
     U.top.value.copy(a.top).lerp(b.top, t); U.hor.value.copy(a.hor).lerp(b.hor, t); U.bot.value.copy(a.fog).lerp(b.fog, t);
     if (PK.weather === 'overcast'){   // 陰天（驗收用）：太陽變弱、天空與霧灰白、霧變濃；亮度跟著白天程度（夜晚不變）
       const g = 1 - L(a.night, b.night);
-      sun.intensity *= 1 - 0.7 * g; hemi.intensity *= 1 + 0.25 * g; sun.color.lerp(OC.sun, 0.6 * g);
+      sun.intensity *= 1 - 0.6 * g; hemi.intensity *= 1 + 0.7 * g; sun.color.lerp(OC.sun, 0.6 * g);
       U.top.value.lerp(OC.top, 0.8 * g); U.hor.value.lerp(OC.hor, 0.8 * g); U.bot.value.lerp(OC.hor, 0.8 * g);
       hemi.color.lerp(OC.hem, 0.5 * g);
     }
@@ -76,7 +76,7 @@ function create(scene, renderer, sun, hemi){
     tmpS.set(Math.cos(ang) * 0.92, el, 0.38).normalize();
     U.sunDir.value.copy(tmpS); U.sunCol.value.copy(sun.color).multiplyScalar(Math.max(0, Math.min(1, el * 4 + 0.3)) * (1 - st.night));
     const lowSun = 1 - PK.util.sstep(0.0, 0.45, Math.abs(el));   // 太陽低（晨昏）高度霧更明顯；陰天也加濃（Air.html）
-    PK.air.value.x = 0.55 + 0.75 * lowSun * (1 - st.night * 0.6) + (PK.weather === 'overcast' ? 0.35 : 0);
+    PK.air.value.x = 0.55 + 0.5 * lowSun * (1 - st.night * 0.6) + (PK.weather === 'overcast' ? 0.35 : 0);
     const dayK = PK.util.sstep(-0.06, 0.1, el);
     st.dir.copy(MOON).lerp(tmpS, dayK); st.dir.y = Math.max(st.dir.y, 0.14); st.dir.normalize();
     return st;

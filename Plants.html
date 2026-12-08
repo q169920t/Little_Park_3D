@@ -210,7 +210,7 @@ const SPECIES = [
    pick＝物種權重（陣列時依序找第一個符合 when 的）；各列「從上往下第一個符合」（地面層例外：符合的列全部都做）。 */
 const PLANT_RULES = {
   // 高層樹用「抖動格點」：每個 cell 公尺的格子最多一棵，位置在格子中央 ±jitter 公尺；只看 (seed, 格子座標)。
-  grid: { cell: 10, jitter: 4.5, keep: 0.65, perCell: 0.6, maxP: 0.85, sep: 0.25 },   // sep＝兩棵大樹至少隔 0.25×較高那棵的高度
+  grid: { cell: 10, jitter: 5, keep: 0.65, perCell: 0.6, maxP: 0.85, sep: 0.25 },   // sep＝兩棵大樹至少隔 0.25×較高那棵的高度
   // 偏黃偏灰色調（第 5 步）：每層乘在每棵的顏色上 [紅, 綠, 藍]；紅、藍加大＝往黃綠偏、鮮豔度降低。地形、恐龍、建築各自調，不在這裡
   // 樹的顏色不乘在每棵上（會把灰樹幹染藍）：葉片、樹幹各乘自己的材質色（leafGrade／barkGrade，線性色彩空間）
   leafGrade: [1.3, 1.0, 2.0], barkGrade: [1.12, 1.0, 0.85],
@@ -244,16 +244,16 @@ const PLANT_RULES = {
   // 矮植物層：大蕨類偏濕（林下、河邊、峽谷）、蘇鐵偏乾（緩坡、台地頂、林緣、蕨類平原）、灌木在中間。p 之後再乘 樹叢^0.5×0.54
   low: [
     { z: [2], p: [0.05, 0.32], pick: [
-      { when: { wd: [0, 15] }, w: { bigfern: 0.5, cycad: 0.15, shrub: 0.35 } },
-      { when: { f: [0.4, 9], sl: [0, 0.35] }, w: { bigfern: 0.5, cycad: 0.2, shrub: 0.3 } },
+      { when: { wd: [0, 15] }, w: { bigfern: 0.45, cycad: 0.2, shrub: 0.35 } },
+      { when: { f: [0.4, 9], sl: [0, 0.35] }, w: { bigfern: 0.45, cycad: 0.25, shrub: 0.3 } },
       { when: { sl: [0.35, 9] }, w: { bigfern: 0.35, cycad: 0.15, shrub: 0.5 } },
       { when: {}, w: { bigfern: 0.2, cycad: 0.5, shrub: 0.3 } }] },
     { z: [8], p: [0.05, 0.32], pick: [
       { when: { wd: [0, 15] }, w: { bigfern: 0.55, cycad: 0.15, shrub: 0.3 } },
       { when: {}, w: { bigfern: 0.25, cycad: 0.5, shrub: 0.25 } }] },
     { z: [6], p: [0.04, 0], pick: { cycad: 0.55, bigfern: 0.1, shrub: 0.35 } },
-    { z: [7], p: [0.12, 0], pick: { bigfern: 0.65, cycad: 0.1, shrub: 0.25 } },
-    { z: [9], p: [0.2, 0], pick: { bigfern: 0.6, cycad: 0.15, shrub: 0.25 } },
+    { z: [7], p: [0.12, 0], pick: { bigfern: 0.55, cycad: 0.15, shrub: 0.3 } },
+    { z: [9], p: [0.2, 0], pick: { bigfern: 0.5, cycad: 0.2, shrub: 0.3 } },
     { z: [5, 1], p: [0.01, 0], pick: { shrub: 0.6, cycad: 0.4 } },
     { z: [3], p: [0.02, 0], pick: { bigfern: 0.4, cycad: 0.2, shrub: 0.4 } },
     { z: [4, 10], p: [0.006, 0], pick: { shrub: 0.7, cycad: 0.3 } }

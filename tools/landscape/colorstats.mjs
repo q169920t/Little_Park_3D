@@ -10,8 +10,8 @@ export function statsOf(file){
   let n = 0, gn = 0, gh = 0, gs = 0, gv = 0, on = 0, os = 0, ov = 0; const hist = new Array(8).fill(0);   // 綠色色相 45°～125° 分 8 格
   for (let i = 0; i < D.length; i += 4){
     const [h, s, v] = hsv(D[i], D[i + 1], D[i + 2]); n++;
-    if (h >= 175 && h <= 255 && v > 0.45) continue;                 // 天空、海
-    if (h >= 45 && h <= 170 && s > 0.1){ gn++; gh += h; gs += s; gv += v; hist[Math.max(0, Math.min(7, Math.floor((h - 45) / 10)))]++; }
+    if (h >= 140 && h <= 255 && v > 0.45) continue;                 // 天空、海、青綠色的水
+    if (h >= 45 && h <= 140 && s > 0.1){ gn++; gh += h; gs += s; gv += v; hist[Math.max(0, Math.min(7, Math.floor((h - 45) / 10)))]++; }
     else { on++; os += s; ov += v; }
   }
   const g = gn || 1, o = on || 1, hue = gh / g, sat = gs / g;
