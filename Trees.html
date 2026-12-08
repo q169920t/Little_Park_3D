@@ -866,6 +866,16 @@ function windPatch(m, amp, flutter, leaf){
        transformed.x += (sin(uTime * 1.3 + wph) * 0.7 + 0.25 * sin(uTime * 2.9 + wph * 1.7)) * wk;
        transformed.z += cos(uTime * 1.05 + wph * 1.3) * wk * 0.5;
        ${flutter ? 'transformed += vec3(sin(uTime * 5.1 + aCen.x * 3.1 + aCen.y * 1.7 + wph), 0.6 * sin(uTime * 4.3 + aCen.z * 2.7 + aCen.y * 2.3), cos(uTime * 4.7 + aCen.y * 2.9 + aCen.x * 1.3)) * 0.04;' : ''}`);
+    // 樹幹底部稍暗（第 5 步）：離地 3.5 公尺內由 62% 亮度漸亮到 100%，樹「坐」在地上、不像浮著（只改樹幹，葉片不動）
+    if (!leaf){
+      sh.vertexShader = 'varying float vBY;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+       #ifdef USE_INSTANCING
+         vBY = (instanceMatrix * vec4(position, 1.0)).y - instanceMatrix[3].y;
+       #else
+         vBY = position.y;
+       #endif`);
+      sh.fragmentShader = 'varying float vBY;\n' + sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 3.5, vBY));');
+    }
     // 葉片卡兩面都用同一個朝外的法線（原型的做法），背面不會變黑
     if (leaf) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n normal = normalize(vNormal);');
   };

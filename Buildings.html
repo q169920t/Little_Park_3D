@@ -396,6 +396,8 @@ function build(W, opt){
     const m = Math.max(Math.abs(lx), Math.abs(lz)); if (m > 28.6 && m < 31.4 && Math.abs(lx) < 31.4 && Math.abs(lz) < 31.4) return true;   // 圍欄柱一圈（含大門）
     return false;
   }
+  // 大石頭、倒木不放在恐龍活動範圍（第 5 步）：三角龍圍欄一帶、腕龍林緣一帶。恐龍的腳只看地面高度、避障只認樹與建築，石頭放進去會穿腿
+  const bigExclude = (x, z) => Math.hypot(x - A.x, z - A.z) < A.half * 1.45 + 22 || Math.hypot(x - S.edge.x, z - S.edge.z) < 80;
   // 恐龍的障礙物（世界座標的圓）：遊客中心一排、雨遮、停機坪、小屋
   const obs = [];
   for (const [lx, lz, r] of [[-18, 67, 13], [-9, 67, 13], [0, 67, 13], [9, 67, 13], [18, 67, 13], [26, 68, 7], [PAD.x, PAD.z, 11.5], [HUT.x, HUT.z, 6.5]]){ const w = toW(lx, lz); obs.push({ x: w[0], z: w[1], r }); }
@@ -451,7 +453,7 @@ function build(W, opt){
   }
   const focus = k => { const q = k === 'pad' ? [PAD.x, PAD.z + 6, 55] : k === 'fence' ? [0, 0, 70] : k === 'entry' ? [20, 45, 110] : [VC.x, VC.z, 70], w = toW(q[0], q[1]); return { x: w[0], z: w[1], dist: q[2] }; };
   function dispose(){ group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-  return { group, inside, obs, update, check, focus, roofAt, view, dispose, setEco: v => { eco = !!v; }, stats, site: S, toW, toL, get heli(){ return { visible: heli.visible, rpm, phase, lod: hLod }; }, flightAt };
+  return { group, inside, bigExclude, obs, update, check, focus, roofAt, view, dispose, setEco: v => { eco = !!v; }, stats, site: S, toW, toL, get heli(){ return { visible: heli.visible, rpm, phase, lod: hLod }; }, flightAt };
 }
 PK.buildings = { build, flightAt, PHASES };
 })();
