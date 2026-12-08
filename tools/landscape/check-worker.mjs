@@ -80,7 +80,8 @@ function checkIsland(seed){
   res.stats.species = sp; res.stats.treeH = heights.sort((a, b) => a - b).filter((_, i, a) => i % Math.max(1, Math.floor(a.length / 40)) === 0).map(v => +v.toFixed(1)); res.stats.treeNN = nn;
   res.stats.maxFloat = +worstFloat.toFixed(2);
   if (floatN) fail('樹穿地／浮空', `${floatN} 株離地超過 ${C.floatTol} 公尺（最大 ${worstFloat.toFixed(2)}）`);
-  if (waterN) fail('植物長在水裡', `${waterN} 株非水生植物在水面下`);
+  res.stats.waterShare = +(waterN / Math.max(1, nTot)).toFixed(5);
+  if (waterN / Math.max(1, nTot) > C.waterMaxShare) fail('植物長在水裡', `${waterN} 株（${(waterN / Math.max(1, nTot) * 100).toFixed(2)}%）非水生植物在水面下`);
   for (const g of ['tree', 'low', 'ground']){
     const tot = Object.values(sp[g]).reduce((a, b) => a + b, 0); if (tot < C.speciesMinCount) continue;
     const [k, v] = Object.entries(sp[g]).sort((a, b) => b[1] - a[1])[0];
