@@ -1,0 +1,13 @@
+{
+  "說明": "6 個固定鏡頭，位置用「相對島嶼」的地標描述，換種子也能自動找到。anchor＝看哪裡；yaw＝從哪個方向看；dist 距離（公尺）；pitch 俯仰角（弧度，最小約 0.22）；lift 看的中心點離地多高。",
+  "width": 1280,
+  "height": 720,
+  "cameras": [
+    { "name": "1高空俯瞰全島", "anchor": "island", "dist": "overview", "pitch": 0.68, "yaw": 0.7, "lift": 0 },
+    { "name": "2中空斜看", "anchor": "peak", "dist": 700, "pitch": 0.45, "yaw": "fromCenter", "lift": 20 },
+    { "name": "3森林內地面", "anchor": "forest", "dist": 16, "pitch": 0.22, "yaw": 0.7, "lift": 2 },
+    { "name": "4河邊", "anchor": "riverMid", "dist": 60, "pitch": 0.3, "yaw": "downstream", "lift": 1.5 },
+    { "name": "5海岸", "anchor": "coast", "dist": 150, "pitch": 0.3, "yaw": "seaward", "lift": 2 },
+    { "name": "6入口建築區", "anchor": "entry", "dist": 85, "pitch": 0.38, "yaw": "entryFront", "lift": 6 }
+  ]
+}

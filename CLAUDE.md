@@ -151,6 +151,15 @@
 - **效能測試**（`Game.html` 的 `ptStart`／`ptTick`／`ptSample`／`ptFinish`，☰ 測試選單）：固定角度與 `forestCenter` 在 `Perf.html` 的 `PK.perf.VIEWS`（`test: 1` 的 6 個是手機要跑的；`tools/measure.mjs` 跑全部）。測試中遊戲時間暫停、影子每格強制重畫、結束後還原畫質／鏡頭／畫面時間，不存檔。三角形取 `renderer.info.render`（含影子與沒顯示的外形），比面數報告的有效三角形大。
 - 新增固定量測角度：`夜晚入口區近看`（21:30）。
 
+### 景觀改造驗收工具（2026-12-08；規格 `specs/20261207小園長_景觀改造第0到2步開發指示.md`，驗收標準 `docs/景觀檢查清單.md`）
+- **之後改地形、水、植物、光影，一律用這組工具驗收**：改前後各跑 `npm run shots`、`npm run shots:compare`；覺得變好才 `npm run shots:accept` 並 commit 新基準；動到島的生成再跑 `npm run check:islands -- --count 1000`（約 20 分鐘，現況基準在 `tools/landscape/baseline-check/`）。說明見 `tools/landscape/README.md`。
+- 網址參數（`Game.html` 開頭 `Q_SEED`／`Q_CAPTURE`／`Q_STATS`）：`?seed=` 不登入不存檔；`?capture=1` 固定 10:00、dt＝0（時間不走）、介面隱藏、`window.__captureReady`；`?stats=1` 左上角數字。不加參數必須和以前完全一樣。
+- 工具全是 `.mjs`（`.claspignore` 已排除 `tools/**`、`node_modules/**`），`package.json` 只有開發用套件；不要把它們放進 GitHub Pages 打包。
+- `check:islands` 用 `tools/landscape/node-env.mjs` 在 Node 裡載入 Three／Island／Trees／Plants（畫布用假的），植物資料取自 `PL.debugList`（唯讀）。**Island／Plants 若新增依賴瀏覽器的東西，要同步讓 node-env 的假環境撐得住。**
+- **島的亂數流（2026-12-08 拆開）**：`Island.html` 的地標排位每一類各一條流（`RR.islets／ridge／volc／dead／plat／wet／grass／plain／lake／river`，由 seed 和名字算出；`place()` 用 `RP` 指定的流），海岸輪廓沿用 `R`。新增地標要新開一條流，不可共用，否則會移動別的地標。這次拆流是在還沒開放給任何人玩時做的，沒有舊版保護；**開放給家人之後要改，就必須照「生成凍結」處理。**
+- 樹葉、樹皮花紋的亂數（`Trees.html` 的 `MR`）是固定種子，不可改回 `Math.random()`，否則截圖每次都不同。
+- 截圖基準以 JPEG 存（公開倉庫，PNG 會讓歷史變很大）。基準含地形、植物、建築，`worldVer` 凍結後生成方式不能改，基準才有意義。
+
 ## 效能規則（面數與繪製次數）— 每次改畫面都要遵守
 小市長曾因手機發熱吃過虧，小園長從第一天就照這套規則開發。**基準裝置是 iPhone 11**（家人最舊的裝置）。
 

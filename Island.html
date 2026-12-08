@@ -126,6 +126,10 @@ function waterMat(color, opacity, amp, o){
 function build(seed){
   const tStart = performance.now();
   const R = rng(seed ^ 0x15A7D), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B), nD = noise2(seed ^ 0x7F4A), nE = noise2(seed ^ 0x3C6E), nF = noise2(seed ^ 0x6A3B);
+  // 景觀改造第 1 步：地標每一類自己一條亂數流（由 seed 和名字算出）。改其中一類（例如河）不會連帶改變山、火山、台地的位置。
+  // R＝海岸輪廓；其餘各類：islets 小島、ridge 山脈、volc 活火山、dead 死火山、plat 台地、wet 濕地、grass 草原、plain 平原、lake 湖、river 河
+  const RR = {}; for (const nm of ['islets', 'ridge', 'volc', 'dead', 'plat', 'wet', 'grass', 'plain', 'lake', 'river']){ let h = 0x811C9DC5; for (const ch of nm) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); RR[nm] = rng((seed ^ h) >>> 0); }
+  let RP = R;   // place() 現在用哪一條流（每次呼叫前先指定）
   const angD = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
   const pol = (a, r) => ({ x: Math.cos(a) * r, z: Math.sin(a) * r });
   const ph = R() * 6.283, off0 = R() * 50, off1 = R() * 50;
@@ -145,13 +149,13 @@ function build(seed){
     return r;
   };
   const islets = [];
-  { const ni = 2 + Math.floor(R() * 3), used = [];
+  { const Ri = RR.islets, ni = 2 + Math.floor(Ri() * 3), used = [];
     for (let i = 0; i < ni; i++){
       let a = 0;
-      for (let t = 0; t < 40; t++){ a = R() * 6.283; if (used.every(u => Math.abs(angD(a, u)) > 0.9)) break; }
+      for (let t = 0; t < 40; t++){ a = Ri() * 6.283; if (used.every(u => Math.abs(angD(a, u)) > 0.9)) break; }
       used.push(a);
-      const r = 60 + R() * 150, gap = 200 + R() * 600, rad = Math.min(shoreR(a) + gap + r, 2200 - r);
-      islets.push(Object.assign(pol(a, rad), { r, rock: i % 2 === 0, k: R() * 40 }));
+      const r = 60 + Ri() * 150, gap = 200 + Ri() * 600, rad = Math.min(shoreR(a) + gap + r, 2200 - r);
+      islets.push(Object.assign(pol(a, rad), { r, rock: i % 2 === 0, k: Ri() * 40 }));
     }
     islets.sort((p, q) => Number(p.rock) - Number(q.rock));
   }
@@ -172,14 +176,14 @@ function build(seed){
     return lv;
   }
   const ell = (f, x, z) => { const dx = x - f.x, dz = z - f.z, u = (dx * f.c + dz * f.s) / f.a, v = (-dx * f.s + dz * f.c) / f.b; return Math.hypot(u, v); };
-  const mkEll = (p, a, b) => { const ang = R() * 3.14; return Object.assign(p, { a, b, c: Math.cos(ang), s: Math.sin(ang) }); };
+  const mkEll = (p, a, b, Rn) => { const ang = Rn() * 3.14; return Object.assign(p, { a, b, c: Math.cos(ang), s: Math.sin(ang) }); };
 
   /* ---------- 2. 地標排位（先排位置，再算高度）：一個一個放，彼此要離開，放不下就換位置 ---------- */
   const placed = [];
   function place(r, f0, f1, ok){
     let best = null, bs = -1e9;
     for (let t = 0; t < 600; t++){
-      const a = R() * 6.283, d = (f0 + (f1 - f0) * R()) * RM, p = pol(a, d);
+      const a = RP() * 6.283, d = (f0 + (f1 - f0) * RP()) * RM, p = pol(a, d);
       if (landV(p.x, p.z) < 0.18) continue;
       let good = true; for (let q = 0; q < 8; q++){ const e = pol(q * 0.785, r * 0.8); if (landV(p.x + e.x, p.z + e.z) < 0.1){ good = false; break; } }
       if (!good) continue;
@@ -193,18 +197,18 @@ function build(seed){
   }
   // 山脈：一條稜線、5 座山峰（最高約 200 公尺）
   const ridge = (() => {
-    const c = place(400, 0.1, 0.5), dir = R() * 3.14, top = 185 + R() * 30, pts = [];
+    RP = RR.ridge; const Rg = RR.ridge, c = place(400, 0.1, 0.5), dir = Rg() * 3.14, top = 185 + Rg() * 30, pts = [];
     for (let i = -2; i <= 2; i++){
-      const sx = Math.cos(dir) * i * 170 + (R() - 0.5) * 60, sz = Math.sin(dir) * i * 170 + (R() - 0.5) * 60;
-      pts.push({ x: c.x + sx, z: c.z + sz, h: top * (i === 0 ? 1 : 0.6 + R() * 0.3) });
+      const sx = Math.cos(dir) * i * 170 + (Rg() - 0.5) * 60, sz = Math.sin(dir) * i * 170 + (Rg() - 0.5) * 60;
+      pts.push({ x: c.x + sx, z: c.z + sz, h: top * (i === 0 ? 1 : 0.6 + Rg() * 0.3) });
     }
     return { x: c.x, z: c.z, r: 520, W: 340, pts, top };
   })();
-  const V = Object.assign(place(400, 0.35, 0.7), { r: 380, h: 135 + R() * 20, cr: 45 });          // 活火山
-  const D = Object.assign(place(300, 0.35, 0.7), { r: 300, h: 105 + R() * 20, cr: 70 });          // 死火山（火山口積水）
-  const T = mkEll(Object.assign(place(300, 0.3, 0.65), {}), 280, 200); T.top = 62 + R() * 12;     // 台地
-  const S = mkEll(Object.assign(place(260, 0.65, 0.9, p => landV(p.x, p.z) < 0.4), {}), 280, 190); // 濕地（靠海）
-  const G = mkEll(Object.assign(place(430, 0.25, 0.7), {}), 430, 300);                             // 草原
+  RP = RR.volc; const V = Object.assign(place(400, 0.35, 0.7), { r: 380, h: 135 + RR.volc() * 20, cr: 45 });          // 活火山
+  RP = RR.dead; const D = Object.assign(place(300, 0.35, 0.7), { r: 300, h: 105 + RR.dead() * 20, cr: 70 });          // 死火山（火山口積水）
+  RP = RR.plat; const T = mkEll(Object.assign(place(300, 0.3, 0.65), {}), 280, 200, RR.plat); T.top = 62 + RR.plat() * 12;     // 台地
+  RP = RR.wet; const S = mkEll(Object.assign(place(260, 0.65, 0.9, p => landV(p.x, p.z) < 0.4), {}), 280, 190, RR.wet); // 濕地（靠海）
+  RP = RR.grass; const G = mkEll(Object.assign(place(430, 0.25, 0.7), {}), 430, 300, RR.grass);                             // 草原
   D.rim = D.h * Math.pow(1 - D.cr / D.r, 1.35); D.floor = D.rim - 30; D.lv = D.rim - 20;
   D.lr = D.cr * Math.cbrt((D.lv - D.floor) / (0.9 * (D.rim - D.floor)));
   // 高度（第一次先不含湖與平原：量出這些地方原本多高，才好決定湖面、平地的高度）
@@ -275,11 +279,11 @@ function build(seed){
     }
     placed.push({ x: best.x, z: best.z, r }); return best;
   }
-  { const np = 3 + Math.floor(R() * 3);
+  { RP = RR.plain; const np = 3 + Math.floor(RR.plain() * 3);
     for (let i = 0; i < np; i++){ const p = placeFlat(150, 9, 0.1, 0.78); plains.push(Object.assign(p, { r0: 95, r1: 175, h: clamp(macro(p.x, p.z, true), 2.5, 10) })); }
-    const nl = 2 + Math.floor(R() * 3);
+    RP = RR.lake; const nl = 2 + Math.floor(RR.lake() * 3);
     for (let i = 0; i < nl; i++){
-      const p = placeFlat(130, 7, 0.1, 0.75), r = 60 + R() * 55, k = R() * 30;
+      const p = placeFlat(130, 7, 0.1, 0.75), r = 60 + RR.lake() * 55, k = RR.lake() * 30;
       lakes.push(Object.assign(p, { r, lv: clamp(macro(p.x, p.z, true) - 1.0, 2.2, 40), rf: a => r * (0.85 + 0.25 * nC(Math.cos(a) * 1.3 + 20 + k, Math.sin(a) * 1.3 + 20 + k)) }));
     }
     lakes.push({ x: D.x, z: D.z, r: D.lr, lv: D.lv, rf: () => D.lr * 0.97, crater: true });
@@ -319,13 +323,13 @@ function build(seed){
     return pts;
   }
   {
-    const nr = 3 + Math.floor(R() * 3), P = ridge.pts;
+    const Rv = RR.river, nr = 3 + Math.floor(Rv() * 3), P = ridge.pts;
     // 第一條：從離台地最近的山峰出發，穿過台地
     let pk = P[0], bd = 1e9; for (const p of P){ const d = Math.hypot(p.x - T.x, p.z - T.z); if (d < bd){ bd = d; pk = p; } }
     const ta = Math.atan2(T.z, T.x), toT = Math.atan2(T.z - pk.z, T.x - pk.x);
     rivers.push(walk({ x: pk.x + Math.cos(toT) * 90, z: pk.z + Math.sin(toT) * 90 }, [{ x: T.x, z: T.z }, pol(ta, 3000)], 0));
     for (let i = 1; i < nr; i++){
-      const p = P[(i * 2 + 1) % 5], a = R() * 6.283, sa = Math.atan2(p.z, p.x) + (R() - 0.5) * 1.2;
+      const p = P[(i * 2 + 1) % 5], a = Rv() * 6.283, sa = Math.atan2(p.z, p.x) + (Rv() - 0.5) * 1.2;
       rivers.push(walk({ x: p.x + Math.cos(a) * 110, z: p.z + Math.sin(a) * 110 }, [pol(sa, 3000)], i));
     }
   }

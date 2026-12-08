@@ -25,3 +25,6 @@ desktop.ini
 
 # GitHub Pages 打包輸出（由 GitHub Actions 產生，不放進 git）
 _site/
+
+# 景觀工具：每次拍的截圖與檢查輸出（基準 baseline/ 才要 commit）
+tools/landscape/output/
