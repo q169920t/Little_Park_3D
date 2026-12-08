@@ -190,9 +190,9 @@ const PLANT_RULES = {
   grid: { cell: 10, jitter: 2.5, keep: 0.65, perCell: 0.6, maxP: 0.85, sep: 0.25 },   // sep＝兩棵大樹至少隔 0.25×較高那棵的高度
   // 年齡層（依序累計）：幼樹 20%、成樹 65%、老樹 12%、枯立木 3%
   ages: { sapling: 0.20, mature: 0.85, old: 0.97 },
-  ageH: { sapling: [0.35, 0.6], old: 1.12 }, oldWide: 1.15, snagH: [14, 32],
-  // 成樹高度（公尺，遊戲用）；樹幹直徑隨高度的 2/3 次方增加（等於水平方向放大 高度比^(2/3)）
-  height: { palm: [10, 18], fern: [5, 9], araucaria: [25, 40], kapok: [25, 40], dipt: [30, 45], sequoia: [35, 50], monkey: [20, 35], ginkgo: [18, 30], lepido: [20, 30] },
+  ageH: { sapling: [0.35, 0.6], old: 1.12 }, oldWide: 1.15, snagH: [10, 20],
+  // 成樹高度（公尺，遊戲用；2026-12-08 使用者看手機畫面後決定大樹壓到 15～25 公尺左右，腕龍抬頭約 12～13 公尺，不能被樹冠蓋過）；樹幹直徑隨高度的 2/3 次方增加（等於水平方向放大 高度比^(2/3)）
+  height: { palm: [8, 14], fern: [5, 9], araucaria: [15, 22], kapok: [15, 22], dipt: [18, 25], sequoia: [20, 25], monkey: [14, 20], ginkgo: [12, 18], lepido: [12, 18] },
   // 每種的單件面數預算 [近, 中]（主控台警告用）：矮蕨、木賊 12；碎石 8；蘇鐵 40／15
   tris: { lowfern: [12], horsetail: [12], pebble: [8], cycad: [40, 15] },
   tall: [

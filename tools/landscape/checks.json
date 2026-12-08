@@ -3,7 +3,7 @@
   "floatTol": 0.2,
   "waterMaxShare": 0.005,
   "speciesMaxShare": 0.45,
-  "treeHMedMin": 18,
+  "treeHMedMin": 15,
   "treeNNMedMin": 7,
   "snagShare": [0.02, 0.05],
   "speciesMinCount": 30,
