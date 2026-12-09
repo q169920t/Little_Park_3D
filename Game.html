@@ -24,6 +24,7 @@ const QP = new URLSearchParams(location.search);
 const Q_SEED = Math.floor(+QP.get('seed')) > 0 ? Math.min(2147483646, Math.floor(+QP.get('seed'))) : 0;
 const Q_CAPTURE = QP.get('capture') === '1', Q_STATS = QP.get('stats') === '1', Q_NOLOGIN = !!Q_SEED || Q_CAPTURE;
 if (Q_CAPTURE) document.body.classList.add('capture');
+const Q_LOOK = /[?&]dino=look/.test(location.search);   // 恐龍外型檢查模式（Dinos.html）：鏡頭可以拉到很近、壓到很低
 const Q_MIN = Q_CAPTURE && QP.get('min') !== null && isFinite(+QP.get('min')) ? Math.max(0, Math.min(1439, Math.floor(+QP.get('min')))) : 600;
 PK.weather = QP.get('weather') === 'overcast' ? 'overcast' : '';
 const SET = (() => { let o = null; try { o = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} return Object.assign({ gfx: 'hi', fps: true }, o || {}); })();
@@ -152,7 +153,7 @@ let lightSt = SKY.apply(720);
    觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。
    鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
 const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null, lift: 0, hold: false };   // lift：看的中心點比地面高多少（跟隨恐龍、看建築時用）；hold：lift 先留著，碰一下畫面才慢慢放掉
-const PITCH_MIN = 0.22, PITCH_MAX = 1.42, DIST_MIN = 10, DIST_MAX = 16000;
+const PITCH_MIN = Q_LOOK ? -0.3 : 0.22, PITCH_MAX = 1.42, DIST_MIN = Q_LOOK ? 0.6 : 10, DIST_MAX = 16000;
 function clampCam(){
   cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
   cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX);
@@ -160,6 +161,10 @@ function clampCam(){
   if (r > lim){ cam.tx *= lim / r; cam.tz *= lim / r; }
 }
 function updateCamera(){
+  if (Q_LOOK && DN && DN.lookCam && DN.lookCam(camera, cam)){   // ?dino=look 選了快速鏡頭：繞著那個部位轉
+    if (camera.near !== 0.05){ camera.near = 0.05; camera.far = 6000; camera.updateProjectionMatrix(); }
+    camera.updateMatrixWorld(); return;
+  }
   const cp = Math.cos(cam.pitch);
   const want = (W ? Math.max(0, W.hAt(cam.tx, cam.tz)) : 0) + cam.lift;
   cam.ty += (want - cam.ty) * 0.15;   // 看的中心點慢慢跟上地面高度，不會一跳一跳
@@ -304,7 +309,7 @@ cv.addEventListener('pointermove', e => {
 });
 function endPointer(e){
   if (!pointers.has(e.pointerId)) return;
-  if (tap && e.type === 'pointerup' && pointers.size === 1 && performance.now() - tap.t < 450 && W && modal.hidden && !PT){
+  if (tap && !Q_LOOK && e.type === 'pointerup' && pointers.size === 1 && performance.now() - tap.t < 450 && W && modal.hidden && !PT){
     const d = pickDino(tap.x, tap.y);
     if (d) followDino(d);   // 點到恐龍：飛過去並跟隨
     else {
@@ -360,7 +365,7 @@ function renderTabs(){
 function dinoCards(){
   if (!DN || !DN.ready) return '<div class="empty">恐龍還在準備中…</div>';
   const L = PK.dinos.LABEL;
-  return DN.dinos.map((d, i) => `<button class="dcard" data-di="${i}" aria-pressed="${follow === d}"><span class="ic">${d.sp.key === 'bra' ? '🦕' : '🦖'}</span><span><b>${esc(d.name)}</b><small>${esc(L[d.state] || '')}</small></span></button>`).join('');
+  return DN.dinos.map((d, i) => `<button class="dcard" data-di="${i}" aria-pressed="${follow === d}"><span class="ic">${d.sp.key === 'bra' ? '🦕' : '🦖'}</span><span><b><i style="display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.3em;vertical-align:.05em;background:${d.swatch || 'transparent'}"></i>${esc(d.name)}</b><small>${esc(L[d.state] || '')}</small></span></button>`).join('');
 }
 function dinoTrayTick(){   // 每 0.5 秒只更新文字，不重畫按鈕（手指按著時才不會被打斷）
   if (cat !== 'dino' || !DN || !DN.ready) return;

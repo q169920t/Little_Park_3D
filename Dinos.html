@@ -81,6 +81,7 @@ class Builder {
   v(p, c, si, sw){ this.pos.push(p.x, p.y, p.z); this.col.push(c.r, c.g, c.b); this.si.push(...si); this.sw.push(...sw); return this.pos.length/3 - 1; }
   tri(a, b, c){ this.idx.push(a, b, c); }
   P(i){ return new V3(this.pos[i*3], this.pos[i*3+1], this.pos[i*3+2]); }
+  ftri(a, b, c, ca, cb, cc, w, dir){ const i = this.v(a, ca, ...w), j = this.v(b, cb || ca, ...w), k = this.v(c, cc || ca, ...w); this.triOut(i, j, k, dir); }   // 一個面自己的三個頂點（眼珠的瞳孔、虹膜要分得清楚）
   triOut(a, b, c, dir){ const A = this.P(a); const n = this.P(b).sub(A).cross(this.P(c).sub(A)); if (n.dot(dir) >= 0) this.tri(a, b, c); else this.tri(a, c, b); }
   geo(seed){
     const g = new THREE.BufferGeometry();
@@ -113,14 +114,16 @@ function sampleArr(arr, s){ const n = arr.length, i = Math.min(n-2, Math.max(0, 
 function loft(B, secs, sides, wFn, cFn, capA, capB){
   const n = secs.length, rings = []; let side = null; const tmpC = new THREE.Color();
   for (let k = 0; k < n; k++){
-    const t = secs[Math.min(n-1, k+1)].c.clone().sub(secs[Math.max(0, k-1)].c).normalize();
+    const t = secs[k].t ? secs[k].t.clone().normalize() : secs[Math.min(n-1, k+1)].c.clone().sub(secs[Math.max(0, k-1)].c).normalize();   // 截面可以指定自己的方向（腳掌、腳趾的截面要水平）
     if (!side){ const ref = Math.abs(t.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0); side = new V3().crossVectors(ref, t).normalize(); }
     else side.sub(t.clone().multiplyScalar(side.dot(t))).normalize();
     const up = new V3().crossVectors(t, side).normalize();
     const S = secs[k], ring = [];
     for (let j = 0; j < sides; j++){
-      const a = j/sides*Math.PI*2, ca = Math.cos(a), sa = Math.sin(a);
-      const p = S.c.clone().addScaledVector(side, ca*S.rw).addScaledVector(up, sa*S.rh*(sa < 0 ? S.flat : 1));
+      const a = j/sides*Math.PI*2 + (S.a0 || 0), ca = Math.cos(a), sa = Math.sin(a);
+      // tp：上半部收窄（頭的截面上窄下寬、腕龍鼻冠）；cv：下半部中間往內凹（腕龍前腳的馬蹄形）
+      const kx = sa > 0 ? 1 - (S.tp || 0)*sa : 1, ky = sa < 0 ? S.flat*(1 - (S.cv || 0)*(1 - Math.abs(ca))*(1 - Math.abs(ca))) : 1;
+      const p = S.c.clone().addScaledVector(side, ca*S.rw*kx).addScaledVector(up, sa*S.rh*ky);
       const [si, sw] = wFn(k, ca, sa); cFn(k, ca, sa, p, tmpC);
       ring.push(B.v(p, tmpC, si, sw));
     }
@@ -149,6 +152,12 @@ function octa(B, c, r, w, color){
   const id = ax.map(a => B.v(c.clone().add(a), color, ...w));
   for (const x of [0,1]) for (const y of [2,3]) for (const z of [4,5]) B.triOut(id[x], id[y], id[z], ax[x].clone().add(ax[y]).add(ax[z]));
 }
+function octa2(B, c, ax, w, cols){   // 三個軸各自長度的菱形（8 面）：眉骨、中級的眼珠；cols 可給 6 個頂點各自的顏色
+  const id = []; ax.forEach((a, i) => { id.push(B.v(c.clone().add(a), cols[i*2] || cols[0], ...w)); id.push(B.v(c.clone().sub(a), cols[i*2+1] || cols[0], ...w)); });
+  const d = [ax[0], ax[0].clone().negate(), ax[1], ax[1].clone().negate(), ax[2], ax[2].clone().negate()];
+  for (const x of [0,1]) for (const y of [2,3]) for (const z of [4,5]) B.triOut(id[x], id[y], id[z], d[x].clone().add(d[y]).add(d[z]));
+}
+const hash01 = (a, b) => { let h = Math.imul(a*374761393 + b*668265263, 0x27d4eb2d) ^ 0x9e3779b9; h = Math.imul(h ^ h >>> 15, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); return ((h ^ h >>> 16) >>> 0)/4294967296; };
 function bodyColor(sp, sa, p, o){
   const C = sp.C;
   if (sa < 0) o.copy(C.side).lerp(C.belly, Math.min(1, -sa*1.25)); else o.copy(C.side).lerp(C.back, Math.min(1, sa*1.1));
@@ -156,8 +165,9 @@ function bodyColor(sp, sa, p, o){
   o.multiplyScalar(1 + 0.05*Math.sin(p.x*5.1 + p.z*3.7)*Math.sin(p.z*4.3 - p.y*3.1));
 }
 
-/* 骨頭順序（網格和骨架共用）：脊椎 0..n-1、腹部 n、下顎 n+1、眼睛 n+2/n+3、四條腿各 3 根（大腿、小腿、腳掌） */
-function buildGeo(sp, L, seed){
+/* ===== 舊造型（1-A～1-C）：只給 ?dino=look 的「改前」比較用，使用者同意新造型後刪掉 ===== */
+/* 骨頭順序（網格和骨架共用）：脊椎 0..n-1、腹部 n、下顎 n+1、眼睛 n+2/n+3、四條腿各 3 根（大腿、小腿、腳掌）、眼皮 2 根（1-D 新增，舊造型不用） */
+function buildGeoOld(sp, L, seed){
   const B = new Builder(), n = sp.J.length, hip = sp.hip;
   const J = sp.J.map(([z, y]) => new V3(0, y, z));
   const own = i => i >= hip ? i : i+1;
@@ -218,6 +228,223 @@ function buildGeo(sp, L, seed){
   return B.geo(seed);
 }
 
+/* ================= 1-D 新造型 =================
+   頭：頭的截面接在身體放樣的後面（同一條管子），脖子到頭沒有接縫；接縫前後的權重由脖子最後一節漸變到頭骨。
+   眼：琥珀色虹膜＋黑瞳的小圓球、白色反光面、上眼皮（會轉下來眨眼）、下眼皮、眉骨，全部是頂點顏色，不加材質。
+   腳：小腿只畫到腳踝，腳踝加厚一圈；腳掌是短而寬、截面水平的肉墊（底面就是腳底），近級再加腳趾。
+   顏色：條紋往腹部漸淡、尾巴一圈圈漸淡；膝蓋以下沾泥；每隻三角龍的條紋深淺、色偏、角長由編號的雜湊決定（ind）。 */
+const _c = new THREE.Color();
+function headSec(hs, z){   // 在 z 處內插頭的截面 [z, 半寬, 半高, 上下, 上窄]
+  let i = 0; while (i < hs.length - 2 && hs[i+1][0] < z) i++;
+  const a = hs[i], b = hs[i+1], t = clamp((z - a[0])/(b[0] - a[0]), 0, 1);
+  return [z, a[1] + (b[1] - a[1])*t, a[2] + (b[2] - a[2])*t, a[3] + (b[3] - a[3])*t, (a[4] || 0) + ((b[4] || 0) - (a[4] || 0))*t];
+}
+function headSurfX(hs, z, y){   // 頭的表面在 (z, y) 處離中線多遠（放眼睛、頰角、額角用）
+  const [, rw, rh, yc, tp] = headSec(hs, z), sa = clamp((y - yc)/(y < yc ? rh*0.9 : rh), -1, 1);
+  return Math.sqrt(1 - sa*sa)*rw*(sa > 0 ? 1 - tp*sa : 1);
+}
+function indOf(sp, id){   // 個體差異：只看編號的雜湊
+  if (sp.key !== 'tri') return { key: 'n', sd: 1, tint: [1, 1, 1], horn: 1 };
+  const u1 = hash01(id + 1, 11), u2 = hash01(id + 1, 23), u3 = hash01(id + 1, 37), h = u2*2 - 1;
+  return { key: 'i' + id, sd: 0.78 + 0.5*u1, tint: [1 + 0.05*h, 1 + 0.012*h, 1 - 0.06*h], horn: 0.92 + 0.16*u3 };
+}
+function indPal(sp, ind){   // 每隻的調色盤：底色乘上色偏（角、眼睛、蹄不乘）
+  const C = {}, keep = { horn: 1, hornTip: 1, eye: 1, iris: 1, irisD: 1, pupil: 1, glint: 1, eyeBack: 1, hoof: 1, claw: 1, beak: 1 };
+  for (const k in sp.C){ C[k] = sp.C[k].clone(); if (!keep[k]){ C[k].r *= ind.tint[0]; C[k].g *= ind.tint[1]; C[k].b *= ind.tint[2]; } }
+  return C;
+}
+function bodyColor2(sp, C, ind, sa, p, o){
+  if (sa < 0) o.copy(C.side).lerp(C.belly, Math.min(1, -sa*1.25)); else o.copy(C.side).lerp(C.back, Math.min(1, sa*1.1));
+  const S = sp.stripes, tailZ = sp.J[sp.hip][0] - S.tail, z = p.z;
+  const st = Math.sin(z*sp.stripe + Math.sin(z*0.9 + p.x*2)*1.2), band = smooth(clamp((st - 0.15)/0.45, 0, 1));
+  let amt;
+  if (z < tailZ){   // 尾巴：一圈一圈（腹面也有一點），越往尾尖越淡
+    const tf = clamp((z - sp.J[0][0])/(tailZ - sp.J[0][0]), 0, 1);
+    amt = (0.35 + 0.65*smooth(clamp((sa + 0.6)/1.2, 0, 1)))*(0.35 + 0.65*tf);
+  } else amt = smooth(clamp((sa + 0.25)/0.85, 0, 1));   // 背部最深，往腹部漸淡
+  amt *= S.zone ? S.zone(z) : 1;
+  o.multiplyScalar(1 - S.depth*ind.sd*band*amt);
+  o.multiplyScalar(1 + 0.05*Math.sin(p.x*5.1 + z*3.7)*Math.sin(z*4.3 - p.y*3.1));
+}
+function headColor(sp, C, k, ca, sa, q, o){   // q：頭的局部座標
+  o.copy(C.side).lerp(C.back, Math.max(0, sa)*0.75); if (sa < 0) o.lerp(C.belly, -sa*0.45);
+  const z = q.z;
+  if (sp.beakZ && z > sp.beakZ) o.lerp(C.beak, Math.min(1, (z - sp.beakZ)*4));
+  if (z > sp.mouth && sa < -0.45 && sa > -0.8) o.lerp(C.mouth, 0.45*smooth(clamp((z - sp.mouth)/0.15, 0, 1)));   // 嘴角線：上顎下緣靠兩側那一圈
+}
+function hornGeo(B, base, dir, len, r, sides, w, c0, c1, bend){   // 角：兩節，後半段往前下彎（成年三角龍的額角）
+  const d0 = dir.clone().normalize(), d1 = d0.clone().add(new V3(0, -bend, bend*0.4)).normalize();
+  const mid = base.clone().addScaledVector(d0, len*0.5), tip = mid.clone().addScaledVector(d1, len*0.5);
+  const ring = (c, d, rr, col) => { const ref = Math.abs(d.y) > 0.8 ? new V3(0, 0, 1) : new V3(0, 1, 0), sd = new V3().crossVectors(ref, d).normalize(), up = new V3().crossVectors(d, sd); const out = [];
+    for (let j = 0; j < sides; j++){ const a = j/sides*Math.PI*2; out.push(B.v(c.clone().addScaledVector(sd, Math.cos(a)*rr).addScaledVector(up, Math.sin(a)*rr), col, ...w)); } return out; };
+  const r0 = ring(base, d0, r, c0), r1 = ring(mid, d0.clone().add(d1).normalize(), r*0.62, _c.copy(c0).lerp(c1, 0.35).clone()), t = B.v(tip, c1, ...w);
+  for (let j = 0; j < sides; j++){ const j1 = (j+1) % sides; B.tri(r0[j], r0[j1], r1[j]); B.tri(r0[j1], r1[j1], r1[j]); B.tri(r1[j], r1[j1], t); }
+}
+// 眼睛：E＝眼珠中心，o＝往外（瞳孔方向），r＝半徑；近級：眼珠 20 面＋反光 1 面＋上下眼皮＋眉骨
+function eyeGeo(B, sp, C, E, o, r, wEye, wLid, wHead, near){
+  const u = new V3(0, 1, 0).addScaledVector(o, -o.y).normalize(), f = new V3().crossVectors(o, u).normalize();
+  const dir = (th, ph) => o.clone().multiplyScalar(Math.cos(th)).addScaledVector(u, Math.sin(th)*Math.cos(ph)).addScaledVector(f, Math.sin(th)*Math.sin(ph));
+  const at = (d, rr) => E.clone().addScaledVector(d, rr);
+  if (!near){
+    octa2(B, E, [o.clone().multiplyScalar(r), u.clone().multiplyScalar(r), f.clone().multiplyScalar(r)], wEye, [C.pupil, C.eyeBack, C.iris, C.iris, C.iris, C.iris]);
+    octa2(B, at(u, r*1.15).addScaledVector(o, r*0.2), [f.clone().multiplyScalar(r*1.5), u.clone().multiplyScalar(r*0.3), o.clone().multiplyScalar(r*0.4)], wHead, [C.back]);
+    return;
+  }
+  const N = 6, A = [], Bq = [], P0 = at(o, r), P1 = at(o, -r);   // 6 瓣：瞳孔 6、虹膜 12、背面 6，共 24 面
+  for (let j = 0; j < N; j++){ const ph = j/N*Math.PI*2; A.push(at(dir(0.33, ph), r)); Bq.push(at(dir(1.3, ph), r)); }
+  for (let j = 0; j < N; j++){ const j1 = (j+1) % N;
+    B.ftri(P0, A[j], A[j1], C.pupil, C.pupil, C.pupil, wEye, o);                                         // 黑瞳
+    B.ftri(A[j], Bq[j], Bq[j1], C.irisD, C.iris, C.iris, wEye, dir(0.9, (j + 0.5)/N*Math.PI*2));         // 琥珀色虹膜（內圈深、外圈亮）
+    B.ftri(A[j], Bq[j1], A[j1], C.irisD, C.iris, C.irisD, wEye, dir(0.9, (j + 0.5)/N*Math.PI*2));
+    B.ftri(Bq[j], P1, Bq[j1], C.eyeBack, C.eyeBack, C.eyeBack, wEye, dir(2.4, (j + 0.5)/N*Math.PI*2));
+  }
+  { const g = dir(0.5, -0.35), gu = new V3().crossVectors(g, f).normalize(), c = at(g, r*1.03), s = r*0.17;   // 反光點：前上方一個小白三角形
+    B.ftri(c.clone().addScaledVector(f, s), c.clone().addScaledVector(f, -s*0.6).addScaledVector(gu, s*0.8), c.clone().addScaledVector(f, -s*0.6).addScaledVector(gu, -s*0.8), C.glint, null, null, wEye, g); }
+  // 上眼皮：以 u 為中心的半球殼（半角 58°），眨眼時繞 u×o 轉下來蓋住眼珠；下眼皮固定，蓋住下緣
+  const cap = (ctr, rings, w, cEdge) => {
+    const a1 = new V3().crossVectors(ctr, o).normalize(), a2 = new V3().crossVectors(ctr, a1).normalize();
+    const pole = B.v(E.clone().addScaledVector(ctr, r*1.12), C.lid, ...w), R = [];
+    rings.forEach((th, ri) => { const row = []; for (let j = 0; j < 6; j++){ const ph = j/6*Math.PI*2, d = ctr.clone().multiplyScalar(Math.cos(th)).addScaledVector(a1, Math.sin(th)*Math.cos(ph)).addScaledVector(a2, Math.sin(th)*Math.sin(ph));
+      row.push(B.v(E.clone().addScaledVector(d, r*1.12), ri === rings.length - 1 ? cEdge : C.lid, ...w)); } R.push(row); });
+    for (let j = 0; j < 6; j++){ const j1 = (j+1) % 6, m = R[0][j];
+      B.triOut(pole, R[0][j], R[0][j1], B.P(m).sub(E));
+      for (let ri = 1; ri < R.length; ri++){ B.triOut(R[ri-1][j], R[ri][j], R[ri][j1], B.P(R[ri][j]).sub(E)); B.triOut(R[ri-1][j], R[ri][j1], R[ri-1][j1], B.P(R[ri][j]).sub(E)); } }
+  };
+  cap(u, [0.55, 1.01], wLid, C.eyeRim);
+  cap(u.clone().negate(), [0.84], wHead, C.eyeRim);
+  // 眉骨：眼睛上方一道小隆起
+  octa2(B, at(u, r*1.1).addScaledVector(o, -r*0.05), [f.clone().multiplyScalar(r*1.8), u.clone().multiplyScalar(r*0.6), o.clone().multiplyScalar(r*0.75)], wHead, [C.lid, C.lid, C.lid, C.eyeRim, C.lid, C.lid]);   // 一半埋進臉裡
+}
+// 腳掌與腳趾（腳踝局部座標：y＝0 是腳踝，腳底 y＝−fh，趾尖 z＝fl）。lvl：2 近級（肉墊＋腳趾）、1 中級（只有肉墊）
+function footGeo(B, sp, C, lg, A, bones, lvl, sides){
+  const F = lg.foot, fh = lg.fh, fl = lg.fl, sx = Math.sign(lg.x), rA = lg.r[3], down = new V3(0, -1, 0);
+  const toes = lvl === 2 ? (F.toes || []) : [];
+  const eR = a => 1/Math.sqrt(Math.pow(Math.sin(a)/F.pad[0], 2) + Math.pow(Math.cos(a)/F.pad[1], 2));
+  let front = F.pad[1]; toes.forEach(t => { front = Math.max(front, Math.cos(t.a)*(eR(t.a)*0.6 + t.len)); });
+  if (lvl === 2) (F.claws || []).forEach(t => { front = Math.max(front, t.z + Math.cos(t.a)*Math.cos(t.e || 0)*t.len); });   // 最前面的趾尖、爪尖剛好在 fl
+  const rh = lvl === 2 || !F.toes ? F.pad[1] : F.pad[1] + (F.midExt || 0.08);   // 中級沒有腳趾：肉墊往前多伸一點，外形差不多
+  if (lvl !== 2) front = rh;
+  const cz = fl - front, tP = Math.min(F.tP || 0.12, fh*0.35);
+  const sOf = y => y >= 0 ? 3 - y/lg.l2 : 3 + Math.min(0.999, -y/fh);   // 高度 → 沿腿的位置（權重和小腿一樣在腳踝前後漸變）
+  const wOf = y => packW(chainW(sOf(y), 5, i => bones[i], 0.22, bones[3]));
+  const mudAt = y => 0.3 + 0.1*clamp(-y/fh, 0, 1);
+  const secs = [
+    { y: 0.12, z: 0, rw: rA*0.9, rh: rA*0.9 },
+    { y: 0, z: 0.01, rw: rA*0.92*F.aw, rh: rA*F.aw },                                   // 腳踝加厚一圈
+    { y: -fh + tP, z: cz, rw: F.pad[0], rh: rh, cv: F.cv },
+    { y: -fh + 0.006, z: cz, rw: F.pad[0]*0.95, rh: rh*0.95, cv: F.cv },               // 腳底（截面水平，平貼地面）
+  ];
+  if (F.col) secs.splice(2, 0, { y: -fh*0.5, z: cz*0.85, rw: F.col[0], rh: F.col[1], cv: (F.cv || 0)*0.6 });   // 腳掌中段（半寬、半長）
+  loft(B, secs.map(q => ({ c: A.clone().add(new V3(0, q.y, q.z)), rw: q.rw, rh: q.rh, flat: F.flat || 1, cv: q.cv || 0, t: down })), sides,
+    k => wOf(secs[k].y), (k, ca, sa, p, o) => { const y = secs[k].y; o.copy(C.leg).lerp(C.foot, clamp(-y/fh, 0, 1)).lerp(C.mud, mudAt(y));   // 腳踝接小腿的顏色，往下漸深
+      if (k >= secs.length - 1) o.lerp(C.hoof, 0.12); o.multiplyScalar(1 + 0.04*Math.sin(p.y*7 + ca*2)); }, false, true);
+  const wF = packW([[bones[3], 1]]);
+  toes.forEach(t => {   // 腳趾：截面水平、底面平的小方塊，往前張開；有蹄的尖端顏色深
+    const a = t.a*sx, d = new V3(Math.sin(a), 0, Math.cos(a)), base = A.clone().add(new V3(0, -fh, cz)).addScaledVector(d, eR(t.a)*0.6);
+    const rr = t.r, segs = t.seg === 1 ? [[0, 0.9, 1], [1, 0.6, 0.6]] : [[0, 0.9, 1], [0.55, 1, 0.85], [1, 0.62, 0.5]];
+    const ts = segs.map(([u, kw, kh]) => ({ c: base.clone().addScaledVector(d, t.len*u).add(new V3(0, rr*kh*0.33 + 0.006 + (t.up || 0)*(1 - u), 0)), rw: rr*kw, rh: rr*kh, flat: 0.45, a0: Math.PI/4, t: d }));
+    loft(B, ts, 4, () => wF, (k, ca, sa, p, o) => { o.copy(C.foot).lerp(C.mud, 0.4); if (t.hoof && k === ts.length - 1) o.copy(C.hoof); else if (t.hoof && k > 0) o.lerp(C.hoof, 0.5); }, false, true);
+  });
+  if (lvl === 2) (F.claws || []).forEach(t => {   // 爪：小錐
+    const a = t.a*sx, d = new V3(Math.sin(a)*Math.cos(t.e || 0), Math.sin(t.e || 0), Math.cos(a)*Math.cos(t.e || 0));
+    const base = A.clone().add(new V3(t.x*sx, -fh + t.y, cz + t.z));
+    cone(B, base, d, t.len, t.r, 4, wF, C.claw, C.hoof);
+  });
+}
+function frillGeo(B, sp, C, Hd, hw, L){
+  const F = sp.frill, K = [20, 12, 8][L.h], c = Hd.clone().add(new V3(...F.c)), U = new V3(1, 0, 0), V = new V3(...F.v).normalize(), N = new V3().crossVectors(U, V).normalize(), h = F.th/2;
+  const P = (ph, r, off) => c.clone().addScaledVector(U, Math.sin(ph)*F.W*r).addScaledVector(V, Math.cos(ph)*F.H*r)
+    .addScaledVector(N, -F.drape*Math.pow(Math.sin(ph)*r, 2) + F.dome*(1 - r*r) + off);   // 兩側往下垂，順著脖子蓋下去
+  const rad = ph => U.clone().multiplyScalar(Math.sin(ph)*F.W).addScaledVector(V, Math.cos(ph)*F.H).normalize();
+  const ph = j => -F.span + 2*F.span*j/K;
+  const under = C.frill.clone().multiplyScalar(0.72), underE = C.frillEdge.clone().multiplyScalar(0.8);
+  const cT = B.v(P(0, 0, h), C.frill, ...hw), cB = B.v(P(0, 0, -h), under, ...hw);
+  if (L.h === 2){   // 遠級：上下兩片扇形＋一圈邊（32 面）
+    const t = [], b = []; for (let j = 0; j <= K; j++){ t.push(B.v(P(ph(j), 1, h), C.frillEdge, ...hw)); b.push(B.v(P(ph(j), 1, -h), underE, ...hw)); }
+    for (let j = 0; j < K; j++){ const m = rad(ph(j + 0.5)); B.triOut(cT, t[j], t[j+1], N); B.triOut(cB, b[j], b[j+1], N.clone().negate()); B.triOut(t[j], b[j], b[j+1], m); B.triOut(t[j], b[j+1], t[j+1], m); }
+    return;
+  }
+  const iT = [], iB = [], oT = [], oB = [], rm = [];
+  for (let j = 0; j <= K; j++){ const a = ph(j);
+    iT.push(B.v(P(a, 0.55, h), C.frill, ...hw)); iB.push(B.v(P(a, 0.55, -h), under, ...hw));
+    _c.copy(C.frill).lerp(C.frillEdge, 0.75); oT.push(B.v(P(a, 1, h*0.85), _c, ...hw)); oB.push(B.v(P(a, 1, -h*0.85), underE, ...hw));
+    rm.push(B.v(P(a, 1, 0).addScaledVector(rad(a), h*1.1), C.frillEdge, ...hw)); }   // 邊緣中間往外凸：圓邊，不是平切
+  const Nn = N.clone().negate();
+  for (let j = 0; j < K; j++){
+    B.triOut(cT, iT[j], iT[j+1], N); B.triOut(cB, iB[j], iB[j+1], Nn);
+    B.triOut(iT[j], oT[j], oT[j+1], N); B.triOut(iT[j], oT[j+1], iT[j+1], N);
+    B.triOut(iB[j], oB[j], oB[j+1], Nn); B.triOut(iB[j], oB[j+1], iB[j+1], Nn);
+    const m = rad(ph(j + 0.5));
+    B.triOut(oT[j], rm[j], rm[j+1], m); B.triOut(oT[j], rm[j+1], oT[j+1], m);
+    B.triOut(oB[j], rm[j+1], rm[j], m); B.triOut(oB[j], oB[j+1], rm[j+1], m);
+  }
+  for (const [j, s] of [[0, -1], [K, 1]]){ const m = rad(ph(j)).multiplyScalar(-1).add(U.clone().multiplyScalar(s));   // 兩端（接頭骨處）封起來
+    B.triOut(cT, iT[j], iB[j], m); B.triOut(cT, iB[j], cB, m); B.triOut(iT[j], oT[j], oB[j], m); B.triOut(iT[j], oB[j], iB[j], m); B.triOut(oT[j], rm[j], oB[j], m); }
+  if (L.h === 0) for (let e = 0; e < F.bumps; e++){   // 頸盾邊緣的小骨突
+    const a = -F.span*0.93 + 2*F.span*0.93*e/(F.bumps - 1), dd = rad(a);
+    cone(B, P(a, 1, 0).addScaledVector(dd, h*0.6), dd, F.bumpL, F.bumpR, 3, hw, C.frillEdge, C.hornTip);
+  }
+}
+function buildGeo(sp, L, seed, ind){
+  const B = new Builder(), n = sp.J.length, hip = sp.hip, nL = sp.legs.length;
+  const J = sp.J.map(([z, y]) => new V3(0, y, z));
+  const own = i => i >= hip ? i : i+1;
+  const bellyB = n, jawB = n+1, legB = k => n+4+k*3, lidB = e => n+4+nL*3+e, hb = n-1;
+  const C = indPal(sp, ind), Hd = J[hb];
+  // 身體、尾巴、脖子，接著頭（同一條放樣，脖子到頭沒有接縫）
+  const Jz = J.map(v => v.z), Jy = J.map(v => v.y), P0 = sp.prof.map(p => p[0]), P1 = sp.prof.map(p => p[1]), P2 = sp.prof.map(p => p[2]);
+  const sv = [], secs = [];
+  for (let k = 0; k < L.bm; k++){
+    const s = k/(L.bm-1)*(n-1); sv.push(s);
+    secs.push({ c: new V3(0, sampleArr(Jy, s) + sampleArr(P2, s), sampleArr(Jz, s)), rw: Math.max(.03, sampleArr(P0, s)), rh: Math.max(.03, sampleArr(P1, s)), flat: sp.flat });
+  }
+  const nb = secs.length, hs = sp.skull.filter((_, i) => sp.headLod[L.h].includes(i));
+  hs.forEach(r => secs.push({ c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: 0.9, tp: r[4] || 0, hz: r[0] }));
+  loft(B, secs, L.bs, (k, ca, sa) => {
+    if (k >= nb){ const wh = 0.5 + 0.5*smooth(clamp(secs[k].hz/0.4, 0, 1)); return packW([[hb, wh], [n-2, 1 - wh]]); }   // 接縫：脖子最後一節 → 頭骨漸變
+    const s = sv[k], list = chainW(s, n, own, .35, hb).map(x => x.slice());
+    const bf = (s > hip && s < hip + 2.2) ? Math.sin((s - hip)/2.2*Math.PI) : 0;
+    if (bf > 0 && sa < 0){ const wb = 0.5*bf*(-sa); list.forEach(x => x[1] *= 1 - wb); list.push([bellyB, wb]); }
+    return packW(list);
+  }, (k, ca, sa, p, o) => {
+    if (k < nb) return bodyColor2(sp, C, ind, sa, p, o);
+    headColor(sp, C, k, ca, sa, p.clone().sub(Hd), o);
+    const b = k === nb ? 0.6 : k === nb + 1 ? 0.25 : 0; if (b){ bodyColor2(sp, C, ind, sa, p, _c); o.lerp(_c, b); }   // 接縫附近顏色也漸變
+  }, true, true);
+  // 腿：小腿畫到腳踝，腳掌另外做（遠級照舊一條管子畫到趾尖）
+  sp.legs.forEach((lg, li) => {
+    const at = J[lg.at], sock = new V3(lg.x, at.y + lg.dy, at.z + lg.dz);
+    const pts = [sock.clone().add(new V3(-lg.x*.5, .5, 0)), sock, sock.clone().add(new V3(0, -lg.l1, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2, 0)), sock.clone().add(new V3(0, -lg.l1-lg.l2-lg.fh, lg.fl))];
+    const bones = [lg.at, legB(li), legB(li)+1, legB(li)+2];
+    const ss = L.foot ? L.legS.filter(s => s <= 3) : L.legS;
+    const sec = ss.map(s => { const i = Math.min(3, Math.floor(s)), t = s - i, j = Math.min(4, i+1);
+      const r = lg.r[i] + (lg.r[j] - lg.r[i])*t; return { c: pts[i].clone().lerp(pts[j], t), rw: r*.92, rh: r, flat: 1 }; });
+    loft(B, sec, L.ls, k => packW(chainW(ss[k], 5, i => bones[i], .22, bones[3])), (k, ca, sa, p, o) => {
+      const s = ss[k]; o.copy(C.side).lerp(C.leg, Math.min(1, s/2)); if (s > 3) o.lerp(C.foot, Math.min(1, (s-3)*1.5));
+      if (s > 2) o.lerp(C.mud, 0.3*Math.min(1, s - 2) + 0.1*clamp(s - 3, 0, 1));   // 膝蓋、手肘以下沾泥，越往下越深
+      o.multiplyScalar(1 + 0.04*Math.sin(p.y*6 + ca*2));
+    }, false, !L.foot);
+    if (L.foot) footGeo(B, sp, C, lg, pts[3], bones, L.foot, L.ls);
+  });
+  // 下顎、角、頸盾、眼睛
+  const hw = packW([[hb, 1]]);
+  if (L.h < 2){
+    const jw = packW([[jawB, 1]]);
+    loft(B, sp.jaw.map(r => ({ c: Hd.clone().add(new V3(0, r[3], r[0])), rw: r[1], rh: r[2], flat: 1 })), [8,5][L.h], () => jw,
+      (k, ca, sa, p, o) => { o.copy(C.side).lerp(C.belly, Math.max(0, -sa)*0.6); if (sa > 0.6) o.lerp(C.mouth, 0.4); if (sp.beakZ && k >= sp.jaw.length - 2) o.lerp(C.beak, k === sp.jaw.length - 1 ? 0.9 : 0.6); }, false, true);
+  }
+  sp.horns.forEach((h, i) => { const len = h.len*ind.horn, b = Hd.clone().add(new V3(...h.b));
+    if (h.bend) hornGeo(B, b, new V3(...h.d), len, h.r, [8,5,3][L.h], hw, C.horn, C.hornTip, h.bend);
+    else cone(B, b, new V3(...h.d), len, h.r, [8,5,3][L.h], hw, C.horn, C.hornTip); });
+  if (L.h < 2) (sp.cheek || []).forEach(h => [-1, 1].forEach(sg => cone(B, Hd.clone().add(new V3(sg*h.b[0], h.b[1], h.b[2])), new V3(sg*h.d[0], h.d[1], h.d[2]), h.len, h.r, [5,3][L.h], hw, C.side, C.hornTip)));
+  if (sp.frill) frillGeo(B, sp, C, Hd, hw, L);
+  if (L.h < 2) [-1, 1].forEach((sg, e) => {
+    const E = Hd.clone().add(new V3(sg*sp.eye[0], sp.eye[1], sp.eye[2])), o = new V3(sg*Math.cos(sp.eyeDir[0]), Math.sin(sp.eyeDir[1]), Math.sin(sp.eyeDir[0])).normalize();
+    eyeGeo(B, sp, C, E, o, sp.eyeR, packW([[n+2+e, 1]]), packW([[lidB(e), 1]]), hw, L.h === 0);
+  });
+  return B.geo(seed);
+}
+
 function buildRig(sp){
   const n = sp.J.length, J = sp.J.map(([z, y]) => new V3(0, y, z)), bones = [];
   for (let i = 0; i < n; i++) bones.push(new THREE.Bone());
@@ -235,19 +462,29 @@ function buildRig(sp){
     bones.push(up, lo, ft);
     return { L, par, up, lo, ft, sx: L.x, sz: J[L.at].z + L.dz };
   });
-  return { bones, root: bones[sp.hip], head, belly, jaw, eyes, legs };
+  // 上眼皮（1-D）：和眼睛同一點，眨眼時繞「上→外」轉下來（軸＝上×往外）
+  const lids = [-1, 1].map(sg => { const b = new THREE.Bone(); b.position.set(sg*sp.eye[0], sp.eye[1], sp.eye[2]); head.add(b); bones.push(b);
+    const o = new V3(sg*Math.cos(sp.eyeDir[0]), Math.sin(sp.eyeDir[1]), Math.sin(sp.eyeDir[0])).normalize(), u = new V3(0, 1, 0).addScaledVector(o, -o.y).normalize();
+    b.userData.ax = new V3().crossVectors(u, o).normalize(); return b; });
+  return { bones, root: bones[sp.hip], head, belly, jaw, eyes, lids, legs };
 }
 
 /* ================= 恐龍（遊戲用） ================= */
 const DB = PK.budget.dino;
 const GEOS = {}, TRIS = {};
-function geoms(sp){
-  if (!GEOS[sp.key]){
-    GEOS[sp.key] = sp.lods.map((L, i) => buildGeo(sp, L, 100 + i));
-    TRIS[sp.key] = GEOS[sp.key].map(g => g.attributes.position.count/3);
-    TRIS[sp.key].forEach((t, i) => PK.perf.warn(sp.name + ['近', '中', '遠'][i] + '級', t, DB.unit[sp.key][i]));
+// 每隻一份幾何（個體差異做在頂點顏色與角長裡）；old＝舊造型（只給 ?dino=look 比較）
+function geoms(sp, ind, old){
+  ind = ind || indOf(sp, sp.key === 'tri' ? 0 : 3);
+  const key = old ? 'old:' + sp.key : sp.key + ':' + ind.key;
+  if (!GEOS[key]){
+    const O = OLD[sp.key];
+    GEOS[key] = old ? O.lods.map((L, i) => buildGeoOld(O, L, 100 + i)) : sp.lods.map((L, i) => buildGeo(sp, L, 100 + i, ind));
+    if (!old && !TRIS[sp.key]){
+      TRIS[sp.key] = GEOS[key].map(g => g.attributes.position.count/3);
+      TRIS[sp.key].forEach((t, i) => PK.perf.warn(sp.name + ['近', '中', '遠'][i] + '級', t, DB.unit[sp.key][i]));
+    }
   }
-  return GEOS[sp.key];
+  return GEOS[key];
 }
 const LABEL = { walk: '散步', graze: '吃草', browse: '吃樹葉', idle: '張望', rest: '趴下休息', face: '轉向' };
 const tXv = new V3(1, 0, 0), tA = new V3(), tB = new V3(), tU = new V3(), tP = new V3(), tK = new V3(), tN = new V3(), tT = new V3(), DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
@@ -289,8 +526,12 @@ class Dino {
     this.rig = buildRig(sp); this.g.add(this.rig.root);
     this.g.updateMatrixWorld(true);
     this.skel = new THREE.Skeleton(this.rig.bones);
-    this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, color: tint });
-    this.meshes = geoms(sp).map((geo, i) => { const m = new THREE.SkinnedMesh(geo, this.mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; m.name = sp.key + id + ':' + i; this.g.add(m); m.bind(this.skel); return m; });
+    this.tint = tint; this.ind = indOf(sp, id); this.oldLook = false;
+    this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
+    const mk = (geos, tag) => geos.map((geo, i) => { const m = new THREE.SkinnedMesh(geo, this.mat); m.frustumCulled = false; m.castShadow = i === 0; m.receiveShadow = true; m.name = sp.key + id + tag + ':' + i; this.g.add(m); m.bind(this.skel); return m; });
+    this.meshes = this.newMeshes = mk(geoms(sp, this.ind), '');
+    if (D.lookMode) this.oldMeshes = mk(geoms(sp, null, true), 'old');   // 檢查模式才蓋舊造型
+    { const C = indPal(sp, this.ind); this.swatch = '#' + C.side.getHexString(); }   // 「恐龍」分頁卡片用的顏色
     this.feet = this.rig.legs.map(lg => ({ p: this.neutral(lg, new V3()), s: new V3(), tg: new V3(), sw: false, u: 0, th: 0, th0: 0, h: 0, dur: 1, mv: false }));
     this.sphere = new THREE.Sphere(new V3(), sp.rad + 2);
     { const Lm = Math.max(...this.rig.legs.map(lg => lg.L.l1 + lg.L.l2)); this.rig.legs.forEach(lg => { lg.ls = (lg.L.l1 + lg.L.l2)/Lm; }); }   // 腳抬多高跟腿長成比例：前腳短，抬低一點才不會折得太急
@@ -473,9 +714,10 @@ class Dino {
     R.head.rotation.x = this.np*sp.headW + tug + (this.state === 'rest' && sp.key === 'tri' ? 0.15 : 0);
     R.head.rotation.y = this.hy*0.25;
     const eating = this.state === 'graze' || this.state === 'browse';
-    R.jaw.rotation.x = eating ? 0.07 + 0.07*Math.sin(time*8 + this.id) : 0.015;
+    R.jaw.rotation.x = eating ? 0.07 + 0.07*Math.sin(time*8 + this.id) : (this.oldLook ? 0.015 : 0);   // 不吃東西時嘴巴閉緊
     const bl = this.blink < 0 ? 0.08 : (this.state === 'rest' && this.lie > 0.9 ? 0.25 : 1);
-    R.eyes.forEach(e => e.scale.set(1, bl, 1));
+    if (this.oldLook){ R.eyes.forEach(e => e.scale.set(1, bl, 1)); R.lids.forEach(l => l.quaternion.identity()); }
+    else { const cl = clamp((1 - bl)/0.92, 0, 1); R.lids.forEach(l => l.quaternion.setFromAxisAngle(l.userData.ax, cl*1.45)); }   // 眨眼：上眼皮轉下來蓋住眼珠
     const br = 1 + (this.state === 'rest' ? 0.035 : 0.02)*Math.sin(time*(this.state === 'rest' ? 1.1 : 1.6) + this.id);
     R.belly.scale.set(br, br, 1);
     // 腳：兩節腿的反向運算（IK），膝蓋／手肘朝「極點」方向彎（前腳手肘往後外、後腳膝蓋往前），腳掌貼地並朝向身體前方（前腳略朝外）
@@ -511,7 +753,8 @@ class Dino {
       lg.ft.quaternion.copy(tQ.invert()).multiply(tQ3);
     });
   }
-  setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); }
+  setLod(l){ this.lod = l; this.meshes.forEach((m, i) => m.visible = i === l); if (this.oldMeshes) (this.meshes === this.oldMeshes ? this.newMeshes : this.oldMeshes).forEach(m => m.visible = false); }
+  setOld(v){ if (!this.oldMeshes) return; this.oldLook = !!v; this.meshes = v ? this.oldMeshes : this.newMeshes; this.mat.color.set(v ? this.tint : 0xffffff); this.setLod(this.lod); }
   dispose(){ this.skel.dispose(); this.mat.dispose(); }
 }
 
@@ -563,6 +806,61 @@ scaleSp(TRI, 0.885);
   Object.assign(BRA, { walkV: 1.15, stride: 2.6, duty: 0.7, swingT: 1.0, swingMax: 1.3, settleT: 0.75, grazeV: 0.4, accUp: 0.45, accDn: 0.8, swayA: 0.15, swayB: 0.06, walkDrop: 0.16, fr: 0.04 });
 })();
 
+/* ================= 1-D 外型打磨（specs/20261209小園長_第1階段1-D恐龍外型打磨開發指示.md） =================
+   只改外形與顏色：骨頭長度、步態、IK 都不動（腳掌的 fh、fl 意義不變：腳底在腳踝下 fh、最前面的腳趾尖在腳踝前 fl）。
+   舊造型的參數先存一份（OLD），給 ?dino=look 的「改前」用；使用者同意後連同 buildGeoOld 一起刪掉。 */
+const snapSp = sp => { const o = Object.assign({}, sp, JSON.parse(JSON.stringify({ J: sp.J, prof: sp.prof, legs: sp.legs, skull: sp.skull, jaw: sp.jaw, jawPivot: sp.jawPivot, horns: sp.horns, frill: sp.frill, eye: sp.eye, lods: sp.lods })));
+  o.C = {}; for (const k in sp.C) o.C[k] = sp.C[k].clone(); return o; };
+const OLD = { tri: snapSp(TRI), bra: snapSp(BRA) };
+// 顏色配合新景觀：鮮豔度降約 13%、色相往黃一點點（眼睛、反光、角質不調）
+const soft = (hex, k = 0.8) => { const c = new THREE.Color(hex), h = {}; c.getHSL(h, THREE.SRGBColorSpace); c.setHSL(h.h + (0.12 - h.h)*0.06, h.s*k, h.l, THREE.SRGBColorSpace); return c; };
+const pal = (o, raw) => { const C = {}; for (const k in o) C[k] = raw[k] ? col(o[k]) : soft(o[k]); return C; };
+const EYE = { iris: '#b47b28', irisD: '#6b4214', pupil: '#0b0907', glint: '#fffaf0', eyeBack: '#2a2118' };
+const RAW = { iris: 1, irisD: 1, pupil: 1, glint: 1, eyeBack: 1, hoof: 1, claw: 1, beak: 1, horn: 1, hornTip: 1 };
+(function(){
+  // ---- 三角龍 ----
+  // 頭：[z 往前, 半寬, 半高, 上下, 上窄]（頭的關節＝枕髁為原點）。後面寬深、臉往前收成上窄下寬的三角形截面、喙尖往下勾
+  TRI.skull = [[.15,.40,.46,.03,.15],[.40,.41,.44,-.02,.25],[.68,.31,.37,-.12,.38],[.95,.22,.28,-.23,.42],[1.17,.14,.20,-.33,.38],[1.32,.08,.14,-.42,.3],[1.41,.03,.06,-.53,0]];
+  TRI.headLod = [[0,1,2,3,4,5,6], [0,2,4,6], [0,3,6]];
+  TRI.beakZ = 1.08; TRI.mouth = 0.55;
+  TRI.jaw = [[.12,.28,.17,-.25],[.5,.24,.16,-.35],[.9,.15,.13,-.43],[1.2,.05,.07,-.5]];   // 下顎深一點、上緣藏進上顎，不像一片板子
+  TRI.eyeR = 0.072; TRI.eyeDir = [0.28, 0.12];   // 眼睛往前偏 0.28 弧度、往上 0.12
+  { const z = 0.47, y = 0.14; TRI.eye = [headSurfX(TRI.skull, z, y) - TRI.eyeR*0.5, y, z]; }   // 眼珠中心在臉的表面往內半顆
+  TRI.horns[0].bend = TRI.horns[1].bend = 0.32;   // 額角後半段微微往前彎
+  { const z = 0.42, y = -0.26; TRI.cheek = [{ b: [headSurfX(TRI.skull, z, y) - 0.02, y, z], d: [0.8, -0.5, -0.25], len: 0.17, r: 0.065 }]; }   // 頰角
+  // 頸盾：往後斜 38°（順著頭頂的線）、兩側往下垂蓋住脖子；後緣位置照比例表（嘴尖到頸盾後緣 2.37）
+  { const c = [0, 0.36, -0.05], v = [0, 0.616, -0.788], hc = Math.max(...TRI.skull.map(r => r[0]));
+    TRI.frill = { c, v, W: 0.92, H: (hc - 2.37 - c[2])/v[2], span: 1.75, th: 0.075, drape: 0.26, dome: 0.11, bumps: 16, bumpL: 0.09, bumpR: 0.05 }; }
+  TRI.lods.forEach((L, i) => { L.foot = [2, 1, 0][i]; });
+  // 腳掌：短而寬的肉墊（pad＝半寬、半長），腳趾 a＝張開角度（正＝往外），hoof＝有蹄
+  [0, 1].forEach(i => { TRI.legs[i].foot = { pad: [0.25, 0.19], tP: 0.11, aw: 1.12, flat: 0.9, col: [0.21, 0.2], midExt: 0.1,
+    toes: [{ a: -0.5, len: 0.17, r: 0.075, hoof: 1 }, { a: 0, len: 0.2, r: 0.085, hoof: 1 }, { a: 0.5, len: 0.16, r: 0.072, hoof: 1 }, { a: -1.25, len: 0.09, r: 0.05, hoof: 1, seg: 1, up: 0.03 }] }; });
+  [2, 3].forEach(i => { TRI.legs[i].foot = { pad: [0.22, 0.14], tP: 0.1, aw: 1.12, flat: 0.9, midExt: 0.06,
+    toes: [{ a: -0.95, len: 0.07, r: 0.05, hoof: 1, seg: 1 }, { a: -0.45, len: 0.09, r: 0.058, hoof: 1, seg: 1 }, { a: 0, len: 0.1, r: 0.06, hoof: 1, seg: 1 }, { a: 0.45, len: 0.07, r: 0.05, seg: 1 }, { a: 0.9, len: 0.05, r: 0.042, seg: 1 }] }; });
+  TRI.stripes = { depth: 0.2, tail: 0.3 };
+  TRI.blob = [3.0, 6.2, 0.7];   // 腳下淡影子：寬、長、中心往前多少（公尺）
+  TRI.C = pal({ back: '#6a6549', side: '#8f8561', belly: '#c0b08b', leg: '#7a7055', foot: '#5c5241', mud: '#776247', frill: '#a5845a', frillEdge: '#5a4632',
+    horn: '#d8ccad', hornTip: '#574d3e', beak: '#33302a', mouth: '#2f2a23', hoof: '#3a3229', claw: '#4a4236', lid: '#7b7154', eyeRim: '#3e372b', ...EYE }, RAW);
+  // ---- 腕龍 ----
+  // 頭：眼睛前上方的鼻冠是最高點（上窄），口鼻前端寬而方；脖子最後一截收細，才接得進頭骨後面
+  BRA.skull = [[.12,.27,.30,.08,.2],[.32,.27,.38,.15,.28],[.50,.25,.44,.19,.5],[.68,.25,.33,.08,.32],[.88,.25,.23,-.05,.1],[1.04,.23,.17,-.09,0],[1.13,.18,.12,-.11,0],[1.15,.09,.06,-.11,0]];
+  BRA.headLod = [[0,1,2,3,4,5,6,7], [0,2,4,7], [0,2,7]];
+  BRA.prof[BRA.prof.length - 1] = [.26, .28, .02];
+  BRA.jaw = [[.06,.17,.08,-.2],[.5,.19,.08,-.24],[.92,.18,.07,-.26],[1.08,.13,.05,-.23]];   // 閉嘴時上緣藏在上顎裡，沒有縫
+  BRA.beakZ = 0; BRA.mouth = 0.3;
+  BRA.eyeR = 0.068; BRA.eyeDir = [0.22, 0.15];
+  { const z = 0.30, y = 0.22; BRA.eye = [headSurfX(BRA.skull, z, y) - BRA.eyeR*0.5, y, z]; }
+  BRA.lods.forEach((L, i) => { L.foot = [2, 1, 0][i]; });
+  [0, 1].forEach(i => { BRA.legs[i].foot = { pad: [0.59, 0.48], tP: 0.3, aw: 1.0, flat: 0.85, col: [0.56, 0.49],
+    claws: [{ a: 0.3, x: 0.15, y: 0.06, z: 0.42, len: 0.15, r: 0.06, e: -0.36 }, { a: 0.6, x: 0.32, y: 0.06, z: 0.36, len: 0.14, r: 0.055, e: -0.38 }, { a: 0.9, x: 0.46, y: 0.06, z: 0.22, len: 0.12, r: 0.05, e: -0.42 }] }; });   // 爪尖剛好碰地（腳跟抬起時由爪尖撐地）
+  [2, 3].forEach(i => { BRA.legs[i].foot = { pad: [0.5, 0.42], tP: 0.3, aw: 1.0, flat: 0.8, cv: 0.6, col: [0.49, 0.43],   // 圓柱形、後側內凹的馬蹄形；內側一根爪
+    claws: [{ a: -1.2, x: -0.38, y: 0.18, z: 0.12, len: 0.14, r: 0.05, e: 0.15 }] }; });
+  BRA.blob = [5.2, 12, 1.6];
+  BRA.stripes = { depth: 0.11, tail: 0.5, zone: z => 0.3 + 0.7*Math.exp(-Math.pow((z - 3.6)/3.2, 2)) };   // 腕龍條紋淡，集中在背和脖子根部
+  BRA.C = pal({ back: '#676a58', side: '#918c74', belly: '#bbb296', leg: '#7d7863', foot: '#5a5546', mud: '#776247', beak: '#6d6955', mouth: '#2e2b25',
+    hoof: '#3b362d', claw: '#4a443a', lid: '#7c7863', eyeRim: '#3c382e', horn: '#d0c8ae', hornTip: '#5a5446', ...EYE }, RAW);
+})();
+
 /* ================= 比例表（公尺）與模型實際量到的值 =================
    每列：[代號, 名稱, 目標值, 出處與換算, 標記]。標記 'p'＝待查（沒有原文可對，驗收不算紅字，檢查模式與更新紀錄列出來），'e'＝推算值。
    目標值是 tools/dinoaudit.mjs 的標準：模型實際長度和目標差超過 5% 就標紅。關節高度（髖、肩的接點離地）與背頂高度是分開的兩列，不要混用。
@@ -573,6 +871,8 @@ const PROP = {
     ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 8.5, '規格 8.5：Erickson 1966 骨架 7.92 × 1.073'],
     ['skull',  '頭骨：嘴尖到頸盾後緣', 2.37, 'Erickson 1966：2.21 × 1.073'],
     ['headC',  '頭骨：嘴尖到枕髁',   1.41, 'Erickson 1966：1.31 × 1.073'],
+    ['headW',  '頭寬（頰部最寬處，不含頰角）', 0.82, '設計值（1-D）：待查', 'p'],
+    ['headH',  '頭高（頭頂到下顎底，不含角與頸盾）', 1.07, '設計值（1-D）：待查', 'p'],
     ['neck',   '頸（肩關節到頭的關節）', 1.01, 'Erickson 1966：頸椎 0.94 × 1.073'],
     ['trunk',  '肩關節到髖關節',     2.64, 'Erickson 1966：2.46 × 1.073'],
     ['tail',   '尾長（髖到尾尖）',    3.6, '推算：尾椎 2.77 加半段薦椎，× 1.073', 'e'],
@@ -589,6 +889,8 @@ const PROP = {
   bra: [
     ['len',    '全長（沿身體曲線，尾尖到嘴尖）', 21.5, '規格 21～22：Janensch 22.16（修正值）× 0.97'],
     ['headC',  '頭（頭的關節到嘴尖）', 1.15, '設計值：頭長待查', 'p'],
+    ['headW',  '頭寬（眼睛後方最寬處）', 0.54, '設計值（1-D）：待查', 'p'],
+    ['headH',  '頭高（鼻冠頂到下顎底）', 0.96, '設計值（1-D）：待查', 'p'],
     ['neck',   '頸（肩關節到頭的關節）', 8.5, 'Janensch 1950：8.78 × 0.97'],
     ['trunk',  '肩關節到髖關節',     4.3, '推算：軀幹 3.8 加半段薦椎 0.5', 'e'],
     ['tail',   '尾長（髖到尾尖）',    7.3, '推算：全長減頸、軀幹、薦椎、頭，頭長待查', 'e'],
@@ -612,7 +914,8 @@ function modelProps(sp){
   const [h0] = sp.legs.filter(l => l.at === sp.hip), [f0] = sp.legs.filter(l => l.at === sp.shoulder);
   let skull = 0; if (sp.frill){ const F = sp.frill, vz = F.v[2]/Math.hypot(...F.v); skull = headC - (F.c[2] + vz*F.H); }
   const pr = sp.prof[sp.hip];
-  return { len: polyLen(J, 0, hb) + headC, skull, headC, neck: polyLen(J, sp.shoulder, hb), trunk: (J[sp.shoulder][0] + f0.dz) - (J[sp.hip][0] + h0.dz), tail: polyLen(J, 0, sp.hip),
+  const headW = 2*Math.max(...sp.skull.map(r => r[1])), headH = Math.max(...sp.skull.map(r => r[3] + r[2])) - Math.min(...sp.skull.map(r => r[3] - r[2]*0.9), ...sp.jaw.map(r => r[3] - r[2]));
+  return { headW, headH, len: polyLen(J, 0, hb) + headC, skull, headC, neck: polyLen(J, sp.shoulder, hb), trunk: (J[sp.shoulder][0] + f0.dz) - (J[sp.hip][0] + h0.dz), tail: polyLen(J, 0, sp.hip),
     backTop: J[sp.hip][1] + pr[2] + pr[1], hipJ: J[sp.hip][1] + h0.dy, shJ: J[sp.shoulder][1] + f0.dy, headH: J[hb][1],
     hl1: h0.l1, hl2: h0.l2, hf: Math.hypot(h0.fh, h0.fl), fl1: f0.l1, fl2: f0.l2, ff: Math.hypot(f0.fh, f0.fl) };
 }
@@ -621,7 +924,7 @@ function build(W, PL, opt){
   const group = new THREE.Group(); group.userData.cat = 'dino';
   let eco = !!(opt && opt.eco); const touch = !!(opt && opt.touch);
   const site = pickSite(W), H = (x, z) => W.hAt(x, z);
-  const D = { group, site, H, dinos: [], obs: [], browse: [], cam: new V3(), ready: false, stats: { frames: 0, shadow: 0 }, blocked: null };
+  const D = { group, site, H, dinos: [], obs: [], browse: [], cam: new V3(), ready: false, stats: { frames: 0, shadow: 0 }, blocked: null, lookMode: /[?&]dino=look/.test(location.search) };
   D.blocked = (x, z, r) => D.obs.some(o => Math.hypot(o.x - x, o.z - z) < r + o.r);
   // 先把入口區和林緣一帶的大樹位置查出來（接在植物補塊後面，每格畫面花一點點）
   const cs = PK.budget.plants.chunk, HALF = W.HALF, jobs = [], seen = new Set();
@@ -648,6 +951,25 @@ function build(W, PL, opt){
     D.dinos.push(new Dino(D, BRA, E.x + Math.sin(toP) * 12, E.z + Math.cos(toP) * 12, toP, 0xffffff, '腕龍', 3));
     D.ready = true;
   }
+  /* ---------- 中、遠距離的腳下淡影子（1-D）：所有恐龍共用 1 組 InstancedMesh，近級有真影子時不畫；一般透明混合、不寫深度 ---------- */
+  const blob = (() => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d'), g = x.createRadialGradient(32, 32, 2, 32, 32, 32);
+    g.addColorStop(0, '#fff'); g.addColorStop(0.5, '#aaa'); g.addColorStop(1, '#000'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x17140e, transparent: true, opacity: 0.4, alphaMap: new THREE.CanvasTexture(cv), depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI/2), mat, 16);
+    m.frustumCulled = false; m.castShadow = m.receiveShadow = false; m.count = 0; m.visible = false; m.name = 'dinoBlob'; group.add(m); return m;
+  })();
+  const _m4 = new THREE.Matrix4(), _eu = new THREE.Euler(0, 0, 0, 'YXZ'), _bq = new THREE.Quaternion(), _bp = new V3(), _bs = new V3();
+  function blobTick(){
+    let k = 0;
+    for (const d of D.dinos){
+      if (d.hidden || !d.g.visible || d.lod === 0 || k >= blob.instanceMatrix.count) continue;
+      const b = d.sp.blob, fx = Math.sin(d.yaw)*b[2], fz = Math.cos(d.yaw)*b[2];
+      _bp.set(d.x + fx, D.H(d.x + fx, d.z + fz) + 0.05, d.z + fz); _bq.setFromEuler(_eu.set(-d.pitch, d.yaw, d.rollS)); _bs.set(b[0], 1, b[1]);
+      blob.setMatrixAt(k++, _m4.compose(_bp, _bq, _bs));
+    }
+    blob.count = k; blob.visible = k > 0; if (k) blob.instanceMatrix.needsUpdate = true;
+  }
   let frame = 0, shN = 0;
   /* 每格畫面：先把樹查完（budgetMs 毫秒內），再更新恐龍。回傳 true＝畫面裡有近處恐龍在動，影子要重畫 */
   function update(camera, dt, time, budgetMs){
@@ -662,6 +984,7 @@ function build(W, PL, opt){
       return false;
     }
     frame++; if (D.checkTick) D.checkTick(camera);
+    if (D.lookPause) dt = 0;   // ?dino=look 的「暫停」
     const LD = DB.lod[eco ? 'eco' : 'hi'], FAR = DB.far[eco ? 'eco' : 'hi'];
     camera.updateMatrixWorld();
     _pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _fr.setFromProjectionMatrix(_pv);
@@ -687,6 +1010,7 @@ function build(W, PL, opt){
       d.pose(time);
       if (d.lod === 0) shadow = true;
     }
+    blobTick();
     if (shadow && (++shN % (touch ? DB.shadowEvery : 1)) === 0){ D.stats.shadow++; return true; }
     return false;
   }
@@ -716,6 +1040,42 @@ function build(W, PL, opt){
       [0, 1, 3, 2, 0].forEach(i => { const f = b.feet[i]; pa[k++] = f.p.x; pa[k++] = f.p.y + 0.1; pa[k++] = f.p.z; }); polyG.attributes.position.needsUpdate = true;
       grid.position.set(b.x, H(b.x, b.z) + 0.05, b.z); grid.rotation.y = b.yaw;
     };
+  }
+  /* ---------- 外型檢查模式（網址加 ?dino=look 才開，1-D）：改前／改後切換、快速鏡頭、暫停。鏡頭由 Game.html 的 updateCamera 交給 D.lookCam ----------
+     單指繞著目標轉、雙指縮放（照遊戲原本的手勢，只是鏡頭中心換成選定的部位）。使用者同意新造型後，「改前」和舊造型程式一起刪掉。 */
+  if (D.lookMode){
+    const LK = D.look = { t: null, sp: 'tri' };
+    const VIEWS = [['三角龍 頭斜前', 'tri', 'head', 0.6, 3.4, 0.25], ['三角龍 頭側面', 'tri', 'head', 1.57, 3.6, 0.08], ['三角龍 前腳', 'tri', 2, 0.9, 2.4, 0.18], ['三角龍 後腳', 'tri', 0, 1.35, 2.6, 0.18],
+      ['腕龍 頭側面', 'bra', 'head', 1.57, 6, 0.08], ['腕龍 前腳', 'bra', 2, 0.8, 4.8, 0.15], ['腕龍 後腳', 'bra', 0, 1.25, 5.4, 0.15], ['全身', null, 'root', 1.2, 0, 0.25]];
+    const pick = sp => D.dinos.find(d => d.sp.key === sp);
+    const where = (t, out) => {
+      const d = t.d, R = d.rig; d.g.updateMatrixWorld(true);
+      if (t.part === 'head') return R.head.localToWorld(out.set(0, 0, d.sp.key === 'tri' ? 0.5 : 0.45));
+      if (t.part === 'root') return R.root.getWorldPosition(out);
+      const lg = R.legs[t.part]; return lg.ft.localToWorld(out.set(0, -lg.L.fh*0.55, lg.L.fl*0.4));
+    };
+    D.lookCam = (camera, cam) => {
+      if (!LK.t || !D.ready) return false;
+      const T = where(LK.t, tT), cp = Math.cos(cam.pitch);
+      let px = T.x + cam.dist*cp*Math.sin(cam.yaw), pz = T.z + cam.dist*cp*Math.cos(cam.yaw), py = T.y + cam.dist*Math.sin(cam.pitch);
+      py = Math.max(py, H(px, pz) + 0.12);
+      camera.position.set(px, py, pz); camera.lookAt(T); return true;
+    };
+    const el = document.createElement('div'); el.id = 'dinoLook';
+    el.style.cssText = 'position:fixed;left:6px;right:6px;top:calc(env(safe-area-inset-top) + 52px);z-index:60;display:flex;flex-wrap:wrap;gap:5px;font:13px/1.2 system-ui,sans-serif';
+    const bs = 'border:0;border-radius:8px;padding:7px 9px;background:rgba(83,107,121,.92);color:#E3E1D4;';
+    const btn = (txt, fn) => { const b = document.createElement('button'); b.textContent = txt; b.style.cssText = bs; b.onclick = e => { e.stopPropagation(); fn(b); }; el.appendChild(b); return b; };
+    let old = false;
+    btn('造型：改後（點一下看改前）', b => { old = !old; D.dinos.forEach(d => d.setOld(old)); b.textContent = old ? '造型：改前（點一下看改後）' : '造型：改後（點一下看改前）'; b.style.background = old ? 'rgba(213,163,61,.95)' : 'rgba(83,107,121,.92)'; b.style.color = old ? '#183C2D' : '#E3E1D4'; });
+    btn('暫停', b => { D.lookPause = !D.lookPause; b.textContent = D.lookPause ? '繼續' : '暫停'; });
+    VIEWS.forEach(([nm, sp, part, ang, dist, pitch]) => btn(nm, () => {
+      if (!D.ready) return;
+      const k = sp || LK.sp, d = pick(k); if (!d) return; if (sp) LK.sp = sp;
+      LK.t = { d, part };
+      const cam = window.__park && window.__park.cam; if (!cam) return;
+      cam.anim = null; cam.yaw = d.yaw + ang; cam.pitch = pitch; cam.dist = dist || (k === 'tri' ? 12 : 32);
+    }));
+    document.body.appendChild(el);
   }
   // 測試用：鏡頭要看哪裡（0＝三角龍、1＝腕龍）
   const focus = k => k ? { x: site.edge.x, z: site.edge.z, dist: 70 } : { x: site.area.x, z: site.area.z, dist: 55 };
