@@ -32,3 +32,4 @@ tools/landscape/output/
 # 景觀驗收的參考照片（可能有版權，只留在本機）
 tools/landscape/reference/*.jpg
 tools/landscape/reference/*.jpeg
+_closeup/
