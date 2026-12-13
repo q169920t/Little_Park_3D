@@ -79,6 +79,7 @@ function create(scene, renderer, sun, hemi){
     PK.air.value.x = 0.55 + 0.5 * lowSun * (1 - st.night * 0.6) + (PK.weather === 'overcast' ? 0.35 : 0);
     const dayK = PK.util.sstep(-0.06, 0.1, el);
     st.dir.copy(MOON).lerp(tmpS, dayK); st.dir.y = Math.max(st.dir.y, 0.14); st.dir.normalize();
+    if (PK.art === 'clay') PK.clay.light(sun, hemi, renderer, st, el, PK.weather === 'overcast');   // 黏土畫面的暖光（只在白天，晨昏、夜晚、陰天不加）
     return st;
   }
   function follow(cam){ dome.position.copy(cam.position); stars.position.copy(cam.position); }

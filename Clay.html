@@ -1,0 +1,104 @@
+<script>
+/* 小園長：黏土模型風（美術改版第 1 步，2026-12-13；規格 specs/20261213小園長_黏土模型風第1步開發指示.md）
+   PK.art：'old'（舊畫面，開發期間的預設）或 'clay'（黏土）。開遊戲時決定一次（網址 ?art=clay／?art=old 強制，否則看這台裝置記的選擇），
+   切換＝存選擇後重新整理，所以兩套畫法不會同時在記憶體裡。
+   PK.clay：黏土材質（有稜角、飽和、手捏起伏、淡指紋）與暖光。
+   第 A 批：指紋與起伏用程式雜訊（離鏡頭遠就淡出）；第 B 批會改讀 assets/clay/ 的貼圖，程式雜訊留作貼圖載不到時的備案。
+   所有數字都在 PK.budget.clay（Island.html），不在這裡另訂。
+   載入順序：Air.html 之後、Island.html 之前（Island 建材質時就要用）。 */
+(() => {
+'use strict';
+const PK = window.PK = window.PK || {};
+const KEY = 'little-park-art';
+PK.art = (() => {
+  const q = new URLSearchParams(location.search).get('art');
+  if (q === 'clay' || q === 'old') return q;
+  try { return localStorage.getItem(KEY) === 'clay' ? 'clay' : 'old'; } catch (e) { return 'old'; }
+})();
+
+const U = { fade: { value: new THREE.Vector2(35, 60) } };   // 指紋與起伏淡出的距離 [開始, 完全消失]（公尺），setEco 依畫質改
+
+// 手捏的起伏、淡指紋、飽和度；用螢幕導數做凹凸，不需要法線貼圖
+const NOISE = `
+float cH1(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float cNoise(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(cH1(i), cH1(i + vec3(1,0,0)), f.x), mix(cH1(i + vec3(0,1,0)), cH1(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(cH1(i + vec3(0,0,1)), cH1(i + vec3(1,0,1)), f.x), mix(cH1(i + vec3(0,1,1)), cH1(i + vec3(1,1,1)), f.x), f.y), f.z); }
+`;
+const BUMP = `
+vec3 clayBump(vec3 sp, vec3 n, float H, float fd){ vec3 sx = dFdx(sp), sy = dFdy(sp); vec3 R1 = cross(sy, n), R2 = cross(n, sx);
+  float det = dot(sx, R1) * fd; vec2 dH = vec2(dFdx(H), dFdy(H)); return normalize(abs(det) * n - sign(det) * (dH.x * R1 + dH.y * R2)); }
+`;
+
+/* 黏土材質。opt：sat 飽和度倍率、rough 粗糙度、print 指紋大小（公尺）、amp 起伏高度、pr 指紋濃度、flat 有稜角、
+   fine＝false 時只調顏色（遠處粗層地形用，不加指紋與起伏） */
+function mat(opt = {}){
+  const fine = opt.fine !== false;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: opt.flat !== false, roughness: opt.rough ?? 0.75, metalness: 0, side: opt.side ?? THREE.FrontSide });
+  const sat = opt.sat ?? 1.25, print = opt.print ?? 1.4, amp = opt.amp ?? 0.12, pr = opt.pr ?? 0.15;
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uClay = { value: new THREE.Vector4(1 / print, amp, sat, pr) }; sh.uniforms.uFade = U.fade;
+    if (!fine){   // 只調顏色（先套用呼叫端自己的修改，再加飽和度）
+      if (opt.patch) opt.patch(sh);
+      sh.fragmentShader = 'uniform vec4 uClay;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+        { float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)); diffuseColor.rgb = clamp(mix(vec3(l), diffuseColor.rgb, uClay.z) * 1.0, 0.0, 1.0); }`);
+      return;
+    }
+    sh.vertexShader = 'varying vec3 vOP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vOP = position;');
+    sh.fragmentShader = 'uniform vec4 uClay;\nuniform vec2 uFade;\nvarying vec3 vOP;\n' + NOISE + BUMP + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 cP = vOP * uClay.x;
+        float cDet = 1.0 - smoothstep(uFade.x, uFade.y, length(vViewPosition));      // 離鏡頭遠就淡出指紋與起伏（省效能、不閃爍）
+        cDet *= 1.0 - smoothstep(0.05, 0.14, length(fwidth(cP)));
+        float cLump = 0.5, cPr = 0.0, cH = 0.0;
+        if (cDet > 0.01){
+          cLump = cNoise(cP * 0.35) * 0.65 + cNoise(cP * 0.9 + 7.0) * 0.35;           // 手捏的大起伏、抹痕
+          float cs = 0.5 + 0.5 * sin(cNoise(cP * 1.6 + 3.0) * 26.0);                  // 指紋：等高線一圈圈細紋
+          cPr = cs * smoothstep(0.45, 0.65, cNoise(cP * 0.5 + 5.0)) * uClay.w / 0.15 * cDet;   // 只出現在部分位置
+          cH = (cLump * 1.6 + cPr * 0.35) * cDet;
+        }
+        { vec3 c = diffuseColor.rgb; float l = dot(c, vec3(0.299, 0.587, 0.114));
+          c = clamp(mix(vec3(l), c, uClay.z) * 1.02, 0.0, 1.0) * (1.0 + (cLump - 0.5) * 0.2 * cDet) * (1.0 - 0.07 * cPr);
+          diffuseColor.rgb = c; }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor += 0.08 * (cLump - 0.5) * cDet;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = clayBump(-vViewPosition, normal, cH * uClay.y, faceDirection);`);
+  };
+  m.customProgramCacheKey = () => 'clay1' + (fine ? 'f' : 'c');
+  return m;
+}
+
+/* 暖光（只在黏土畫面，Sky.html 套完時間表之後呼叫）：太陽、天空光往暖色混，天空光、曝光稍強，霧的距離拉長。
+   只在白天：照太陽高度淡出，晨昏維持原本的金光，夜晚和陰天不加暖色。el＝太陽高度（sin），night 0～1。 */
+const WARM = new THREE.Color();
+let warmHex = '';
+function light(sun, hemi, renderer, st, el, overcast){
+  const L = PK.budget.clay.light;
+  if (warmHex !== L.warm){ WARM.set(L.warm); warmHex = L.warm; }
+  const w = overcast ? 0 : PK.util.sstep(L.dayFrom, L.dayTo, el) * (1 - st.night);
+  if (w <= 0) return 0;
+  sun.color.lerp(WARM, L.sunWarm * w); hemi.color.lerp(WARM, L.hemiWarm * w);
+  hemi.intensity *= 1 + (L.hemiK - 1) * w;
+  renderer.toneMappingExposure *= 1 + (L.expK - 1) * w;
+  sun.shadow.radius = 1 + (L.shadowRadius - 1) * w;
+  st.fk *= 1 + (L.fogK - 1) * w;
+  return w;
+}
+
+/* 畫質改變：細節淡出距離 */
+function setEco(eco){ const f = PK.budget.clay.fade[eco ? 'eco' : 'hi']; U.fade.value.set(f[0], f[1]); }
+
+/* 黏土畫面的地帶色票（Island.html 的 PAL 在黏土畫面改用這張；規格第 4 節的色票為準，其餘地帶照同色調另配） */
+const PAL = {
+  grass: '#7cbf4a', grass2: '#6cb044', grass3: '#93c955', floor: '#4f9a3c', floor2: '#45903a', jungle: '#3f8436',
+  prairie: '#a8c84a', prairie2: '#b5cf6a', scrub: '#b4b660', scrub2: '#a2a654', marsh: '#6aa046', marsh2: '#58903c', marshMud: '#8d6a3e', bank: '#8fb64e',
+  sand: '#ead29c', sand2: '#dfc58c', wet: '#cdb07c', sh0: '#e6d3a0', sh1: '#6fc7b4', sh2: '#3b9aa6', sh3: '#2a6f8a',
+  dirt: '#c69a62', lime: '#dccaa2', rock: '#b98a5a', rock2: '#9a6a45', cliff: '#7d553a', canyon: '#c47c4a', canyon2: '#9c5c3c',
+  volc: '#5c4a42', volc2: '#70594a', ash: '#8c7c6e', crater: '#3e302a', deadv: '#7c6454', deadv2: '#8f7462',
+  bed: '#a07c52', mud: '#aa8250', riverFar: '#3f9fa4'
+};
+
+PK.clay = { mat, light, setEco, PAL, U, KEY, on: PK.art === 'clay' };
+})();
+</script>

@@ -109,6 +109,7 @@ function applyGfx(){
     sun.shadow.mapSize.set(ms, ms);
     if (sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
+  PK.clay.setEco(!hi);
   if (W) W.setEco(!hi);
   if (PL) PL.setEco(!hi);
   if (DN) DN.setEco(!hi);
@@ -446,6 +447,7 @@ function menuHtml(){
     (bk ? mi('bk', '↩︎', '找回之前的進度', `<span class="n">${bk}</span>`) : '') +
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
+    (PK.isDev ? mi('art', '🎨', '美術（測試）', `<span class="gq"><i${PK.art !== 'clay' ? ' class="on"' : ''}>舊</i><i${PK.art === 'clay' ? ' class="on"' : ''}>黏土</i></span>`) : '') +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
     (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('ptest', '⏱️', '效能測試（測試）', '<span style="opacity:.7;font-size:12px">約 5 分鐘</span>') : '') +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
@@ -454,7 +456,7 @@ function menuHtml(){
 // 面數報告（只在測試網址）：現在這個畫面的三角形與繪製次數，分類列出，含影子重畫那一格
 function perfCard(){
   const r = PK.perf.measure(renderer, scene, camera, SET.gfx);
-  openModal(`<h2>面數報告</h2>${PK.perf.html(r)}<div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => { c.querySelector('[data-a="x"]').onclick = closeModal; });
+  openModal(`<h2>面數報告</h2><p class="sm-p">目前畫風：${PK.art === 'clay' ? '黏土' : '舊（低多邊形）'}</p>${PK.perf.html(r)}<div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => { c.querySelector('[data-a="x"]').onclick = closeModal; });
 }
 function drawMenu(){ if (!mainMenu.hidden) mainMenu.innerHTML = menuHtml(); }
 function openMenu(){
@@ -470,6 +472,7 @@ mainMenu.addEventListener('click', e => {
   const b = e.target.closest('[data-k]'); if (!b) return;
   const k = b.dataset.k;
   if (k === 'gfx'){ SET.gfx = SET.gfx === 'eco' ? 'hi' : 'eco'; setSave(); applyGfx(); drawMenu(); toast(SET.gfx === 'eco' ? '省電畫質：解析度和影子降低，比較不燙' : '高畫質', false, 2600); return; }
+  if (k === 'art'){ try { localStorage.setItem(PK.clay.KEY, PK.art === 'clay' ? 'old' : 'clay'); } catch (e) {} const u = new URL(location.href); u.searchParams.delete('art'); location.replace(u.toString()); return; }   // 切換美術：存選擇、重新整理（兩套畫法不同時在記憶體）
   if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
   closeMenu();
   if (k === 'time') openTimeBar();

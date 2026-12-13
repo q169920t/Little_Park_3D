@@ -33,7 +33,7 @@ function page(){
 }
 const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(page()); });
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
-const url = `http://127.0.0.1:${server.address().port}/`;
+const url = `http://127.0.0.1:${server.address().port}/` + (arg("--art", "") === "clay" ? "?art=clay" : "");
 
 // 角度定義在 Perf.html 的 PK.perf.VIEWS（手機「效能測試」共用）；這裡只取名字
 const VIEWS = (await (async () => { const m = fs.readFileSync(path.join(here, '..', 'Perf.html'), 'utf8'); return [...m.matchAll(/\{ name: '([^']+)'/g)].map(x => [x[1]]); })());

@@ -3,7 +3,7 @@
 // 輸出到 tools/landscape/output/<日期時間>/；--seed 12345 只拍一個種子、--out 資料夾 指定輸出位置（baseline 也是用這個產生）
 import fs from 'fs';
 import path from 'path';
-import { HERE, arg, readJson, startServer, launch, openIsland, RESOLVE } from './lib.mjs';
+import { HERE, arg, artQ, readJson, startServer, launch, openIsland, RESOLVE } from './lib.mjs';
 const cfg = readJson('cameras.json'), seeds = arg('--seed') ? [+arg('--seed')] : readJson('seeds.json').seeds;
 const stamp = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
 const outDir = arg('--out') ? path.resolve(arg('--out')) : path.join(HERE, 'output', stamp);
@@ -16,7 +16,7 @@ const metrics = { time: new Date().toISOString(), size: [cfg.width, cfg.height],
 for (const seed of seeds){
   const M = { gen: {}, views: {} };
   for (const vn of wantVars){
-    const V = VARS[vn], sfx = vn === 'noon' ? '' : '@' + vn;
+    const V = VARS[vn], sfx = (vn === 'noon' ? '' : '@' + vn) + (artQ().includes('clay') ? '@clay' : '');
     const { ctx, pg, errs, loadMs } = await openIsland(browser, base, seed, cfg.width, cfg.height, V.extra);
     const views = (await pg.evaluate(RESOLVE, cfg)).filter(v => !V.cams || V.cams.includes(v.name));
     if (vn === 'noon') M.gen = { ...await pg.evaluate(() => { const W = window.__park.W; return { coarseMs: Math.round(W.stats.build), readyMs: W.stats.readyAt }; }), loadMs };

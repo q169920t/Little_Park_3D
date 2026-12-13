@@ -52,6 +52,12 @@ PK.budget = {
   warnAt: 0.8,   // 超過上限 80% 算警戒
   // 單件物件面數預算 [近, 中, 遠]
   unit: { tree: [120, 60, 20], shrub: [40, 15, 0] },
+  // 黏土模型風（Clay.html；美術改版第 1 步）：細節（指紋、起伏）淡出的距離、暖光、材質數字，全部從這裡讀
+  clay: {
+    fade: { hi: [35, 60], eco: [20, 35] },   // 指紋與起伏在這個距離區間漸漸消失（公尺）；超過就只剩顏色
+    sat: { ground: 1.15, far: 1.12 },         // 地面（最細兩層）、遠處粗層地形的飽和度倍率
+    light: { warm: '#ffc07a', sunWarm: 0.45, hemiWarm: 0.25, hemiK: 1.1, expK: 1.05, shadowRadius: 4, fogK: 1.6, dayFrom: 0.25, dayTo: 0.6 }   // dayFrom/To：太陽高度（sin）從多少到多少暖色漸漸加滿
+  },
   // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
   lod: { hi: { near: 60, mid: 130, ground: 30, lowNear: 25, lowMid: 35 }, eco: { near: 42, mid: 90, ground: 22, lowNear: 18, lowMid: 28 } },   // near／mid＝樹；lowNear／lowMid＝蕨類、灌木、蘆葦等矮植物,
   // 大島地形（第 1 批）：5 層（2.5／5／10／20／40 公尺一格），離鏡頭「實際位置」多遠換成下一層較粗的；全部從這裡讀
@@ -90,7 +96,7 @@ PK.budget = {
 PK.downwash = { value: new THREE.Vector4(0, 0, 0, 20) };   // 直升機的下洗氣流：世界座標 x、z、強度（0～1）、影響半徑（公尺）；Buildings.html 每格更新，植物的著色器讀它
 PK.wind = { value: 0 };   // 植物、水面搖動用的時間（主迴圈每幀更新）
 
-const TB = PK.budget.terrain;
+const TB = PK.budget.terrain, TB_CLAY = PK.budget.clay;
 const WS = TB.world, HALF = WS / 2, CELL = TB.cell0, NT = TB.tile, CS = 10, CN = WS / CS, CNV = CN + 1, NLV = 5;
 const C = hex => new THREE.Color(hex);
 const PAL = {
@@ -113,6 +119,8 @@ const PAL = {
     prairie: [-3, 0.9], prairie2: [-3, 0.9], scrub: [-2, 0.92], scrub2: [-2, 0.92], marsh: [-6, 0.85], marsh2: [-8, 0.82] }, hsl = {};
   for (const k in G){ const c = PAL[k]; c.getHSL(hsl, THREE.SRGBColorSpace); c.setHSL(hsl.h + G[k][0] / 360, hsl.s * G[k][1], hsl.l, THREE.SRGBColorSpace); }
 }
+if (PK.art === 'clay') for (const k in PK.clay.PAL) PAL[k].set(PK.clay.PAL[k]);   // 黏土畫面：地帶色票換成黏土色（Clay.html、規格第 4 節）
+
 
 // 水面：只在顯示卡上起伏（uAmp 是起伏高度）。waves＝true 的海面用世界座標算波浪，離中心越遠起伏越小（和外圍的平面接得起來）
 function waterMat(color, opacity, amp, o){
@@ -615,9 +623,12 @@ function build(seed){
 
   /* ---------- 7. 地形塊：5 層四分樹、用到才算、分幾次算 ---------- */
   const group = new THREE.Group(); group.userData.cat = 'terrain';
-  const terrMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
-  const terrMatS = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });   // 遠處（第 2 層以上）用平滑明暗，不像近處一片片刻面
-  terrMatS.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); };   // 裙邊的背面不要翻轉法線（否則變黑）
+  const CLAYART = PK.art === 'clay';   // 黏土畫面：最細兩層（2.5／5 公尺格）用黏土地面材質，粗層只調飽和度
+  const terrMat = CLAYART ? PK.clay.mat({ flat: true, sat: TB_CLAY.sat.ground, rough: 0.75, print: 1.4, amp: 0.12, pr: 0.15, side: THREE.DoubleSide })
+    : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  const terrMatS = CLAYART ? PK.clay.mat({ flat: false, fine: false, sat: TB_CLAY.sat.far, rough: 0.9, side: THREE.DoubleSide, patch: sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); } })
+    : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });   // 遠處（第 2 層以上）用平滑明暗，不像近處一片片刻面
+  if (!CLAYART) terrMatS.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); };   // 裙邊的背面不要翻轉法線（否則變黑）
   const TRI = NT * NT * 2 + 4 * NT * 2, VPT = TRI * 3, FPT = VPT * 3;   // 一塊的三角形數（含 4 邊的裙邊）、頂點數、浮點數
   const SLOTS = TB.slots;
   const levels = [];
@@ -905,7 +916,7 @@ function build(seed){
   return {
     seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, group, levels, stats, F,
     feat: { ridge, V, D, T, S, G, plains, lakes, rivers, crater, lag, islets, RM },
-    hAt, surfAt, waterAt, waterDist, zone, slope, forest, clump, info,
+    hAt, surfAt, waterAt, waterDist, zone, slope, forest, clump, info, pal: PAL,
     update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
     tick, dispose
   };
