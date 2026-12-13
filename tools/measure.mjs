@@ -31,7 +31,8 @@ function page(){
     return new Proxy(r,{get:(t,k)=>k in t?t[k]:(...a)=>{setTimeout(()=>o.ok&&o.ok(k==='apiIsDev'?true:k==='apiPlayers'?[]:null),5)}});})({})}};</script>`;
   return stub + h;
 }
-const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(page()); });
+const server = http.createServer((q, r) => { if (q.url.startsWith('/assets/')){ const f = path.join(path.join(here, '..', 'assets'), decodeURIComponent(q.url.slice(8).split('?')[0])); if (!f.startsWith(path.join(here, '..', 'assets')) || !fs.existsSync(f)){ r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'image/webp'); return r.end(fs.readFileSync(f)); }   // 貼圖包（assets/）
+    r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(page()); });
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const url = `http://127.0.0.1:${server.address().port}/` + (arg("--art", "") === "clay" ? "?art=clay" : "");
 

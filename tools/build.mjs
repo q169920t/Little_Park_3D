@@ -5,6 +5,7 @@
 // 用法：node tools/build.mjs --src <程式所在資料夾> --out <輸出資料夾> --api <後端 /exec 網址> --env test|prod [--ref 版本說明]
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const args = {};
 for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
@@ -22,11 +23,20 @@ html = html.replace(
   '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">\n' +
   '<meta name="apple-mobile-web-app-capable" content="yes">\n<meta name="mobile-web-app-capable" content="yes">'
 );
-const cfg = `<script>window.PK_CFG=${JSON.stringify({ api, env, ref })};</script>`;
+// 貼圖包（assets/，黏土質感）：有就一起放進輸出（正式版用的舊標籤沒有就略過）；內容雜湊寫進 PK_CFG.av，網址加 ?v= 避免手機抓到舊檔
+let av = '';
+const assetsDir = path.join(src, 'assets');
+if (fs.existsSync(assetsDir)){
+  const hash = crypto.createHash('sha1');
+  const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)){ const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else hash.update(e.name).update(fs.readFileSync(f)); } };
+  walk(assetsDir); av = hash.digest('hex').slice(0, 10);
+}
+const cfg = `<script>window.PK_CFG=${JSON.stringify({ api, env, ref, av })};</script>`;
 if (!/<meta charset="utf-8">/.test(html)) throw new Error('找不到 <meta charset>');
 html = html.replace(/<meta charset="utf-8">/, m => m + '\n' + cfg);
 if (env === 'test') html = html.replace(/<title>([^<]*)<\/title>/, '<title>$1（測試）</title>');
 
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'index.html'), html);
+if (av) fs.cpSync(assetsDir, path.join(out, 'assets'), { recursive: true });
 console.log(`已輸出 ${path.join(out, 'index.html')}（${env}，${(html.length / 1024).toFixed(0)} KB，後端 ${api}）`);

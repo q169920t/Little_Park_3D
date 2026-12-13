@@ -99,6 +99,12 @@
 - 暖光：`Sky.html` 的 `apply` 最後呼叫 `PK.clay.light`；暖色權重＝太陽高度淡入×(1−夜晚)，陰天為 0（晨昏、夜晚、陰天維持原本光色）。數字全在 `PK.budget.clay.light`。霧距離 ×1.6 也乘這個權重。
 - 面數報告（☰）顯示「目前畫風」。
 
+### 黏土貼圖包接進遊戲（第 B 批，2026-12-13）
+- `Clay.html` 的 `TEX`：黏土畫面開啟時載入 `assets/clay/` 4 張 webp，在瀏覽器合成 1 張 1024² RGBA（R 指紋、G 抹痕、B 刮痕、A 土塊，`DataTexture`＋mipmap）；舊畫面不下載。載好前、載不到（舊的 Apps Script 網址沒有 `assets/`）、或網址 `?tex=off` 時 `TEX.state` 為 `noise`／`off`，材質用程式雜訊；載好後 `TEX.mats` 全部 `needsUpdate` 重編一次改用貼圖（`customProgramCacheKey` 區分 `t`／`f`）。
+- 取樣：用 `vOP`（物件座標，地形＝世界座標）三面投影，權重取 `cross(dFdx, dFdy)` 的面法線 ^4，權重 < 0.03 的面不取樣；兩個尺度（`scale: [抹痕與刮痕, 指紋與土塊]` 公尺，地面 12／4）各取一次；`w: [指紋, 抹痕, 刮痕, 土塊]` 是各自的凹凸比重。離鏡頭遠的淡出仍用 `PK.budget.clay.fade`。
+- 打包：`tools/build.mjs` 有 `<src>/assets` 就複製到輸出資料夾，並把內容雜湊寫進 `PK_CFG.av`（貼圖網址加 `?v=`）；**不用改 `pages.yml`**（它已用 build.mjs 輸出 `_site/test`、`_site`）。正式版用的舊標籤沒有 `assets/` 就略過。本機測試伺服器（`tools/landscape/lib.mjs`、`tools/measure.mjs`）也會供應 `/assets/`。
+- `tools/clay/frametime.mjs`：舊畫面／黏土雜訊／黏土貼圖三種的每格繪製時間（軟體繪圖，只能比相對大小，手機 fps 要用 ☰ 效能測試）。`--tex off` 讓 shots 等工具拍雜訊版。
+
 ## 大島嶼（2026-12-05 起，面積約 50 倍；規格 `specs/20261205小園長_大島嶼50倍開發指示.md`）
 - **規模**：世界 5120×5120 公尺（含海）；主島寬約 2.7 公里，陸地（含小島）約 4～5 平方公里；最高峰約 200 公尺；近岸小島 2～4 座（離主島 200～800 公尺）。全部由 `seed` 決定，存檔格式不變。
 - **兩層資料**（`Island.html`）：

@@ -9,7 +9,7 @@ export const ROOT = path.resolve(here, '..', '..');
 export const HERE = here;
 export const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 // --art clay：所有工具改拍黏土畫面（預設舊畫面）；輸出檔名會加 @clay
-export const artQ = () => { const a = arg('--art', ''); return a === 'clay' || a === 'old' ? '&art=' + a : ''; };
+export const artQ = () => { const a = arg('--art', ''), t = arg('--tex', ''); return (a === 'clay' || a === 'old' ? '&art=' + a : '') + (t === 'off' ? '&tex=off' : ''); };   // --tex off：黏土貼圖不用，改程式雜訊
 export const flag = k => process.argv.includes(k);
 export const readJson = f => JSON.parse(fs.readFileSync(path.join(here, f), 'utf8'));
 const req = (() => { try { return createRequire(path.join(ROOT, 'package.json')); } catch (e) { return null; } })();
@@ -25,7 +25,8 @@ export function pageHtml(){
   return stub + h;
 }
 export async function startServer(){
-  const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(pageHtml()); });
+  const server = http.createServer((q, r) => { if (q.url.startsWith('/assets/')){ const f = path.join(path.join(ROOT, 'assets'), decodeURIComponent(q.url.slice(8).split('?')[0])); if (!f.startsWith(path.join(ROOT, 'assets')) || !fs.existsSync(f)){ r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'image/webp'); return r.end(fs.readFileSync(f)); }   // 貼圖包（assets/）
+    r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(pageHtml()); });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   return { server, base: `http://127.0.0.1:${server.address().port}/` };
 }
@@ -63,5 +64,6 @@ export async function openIsland(browser, base, seed, w, h, extra = ''){
   const t0 = Date.now();
   await pg.goto(`${base}?seed=${seed}&capture=1${artQ()}${extra}`);
   await pg.waitForFunction(() => window.__park && window.__park.W && window.__park.DN, null, { timeout: 180000 });
+  await pg.waitForFunction(() => !window.PK.clay || window.PK.clay.TEX.state !== 'wait', null, { timeout: 60000 });   // 黏土貼圖載完（或確定載不到）再拍
   return { ctx, pg, errs, loadMs: Date.now() - t0 };
 }

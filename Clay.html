@@ -3,7 +3,7 @@
    PK.art：'old'（舊畫面，開發期間的預設）或 'clay'（黏土）。開遊戲時決定一次（網址 ?art=clay／?art=old 強制，否則看這台裝置記的選擇），
    切換＝存選擇後重新整理，所以兩套畫法不會同時在記憶體裡。
    PK.clay：黏土材質（有稜角、飽和、手捏起伏、淡指紋）與暖光。
-   第 A 批：指紋與起伏用程式雜訊（離鏡頭遠就淡出）；第 B 批會改讀 assets/clay/ 的貼圖，程式雜訊留作貼圖載不到時的備案。
+   指紋與起伏：優先讀 assets/clay/ 的貼圖包（第 B 批；4 張灰階圖合成 1 張 RGBA，三面投影取樣，離鏡頭遠就淡出）；貼圖還沒載好、載不到（舊的 Apps Script 網址）或網址加 ?tex=off 時，用程式雜訊（第 A 批做的）。
    所有數字都在 PK.budget.clay（Island.html），不在這裡另訂。
    載入順序：Air.html 之後、Island.html 之前（Island 建材質時就要用）。 */
 (() => {
@@ -17,6 +17,26 @@ PK.art = (() => {
 })();
 
 const U = { fade: { value: new THREE.Vector2(35, 60) } };   // 指紋與起伏淡出的距離 [開始, 完全消失]（公尺），setEco 依畫質改
+
+
+/* ---------- 黏土質感貼圖包（assets/clay/，由 art/clay_textures.py 產生） ----------
+   4 張 1024×1024 灰階高度圖（128＝平）在瀏覽器裡合成 1 張 RGBA：R 指紋、G 抹痕、B 刮痕、A 土塊。
+   載好之前、載不到或 ?tex=off：state 維持 'noise'，材質用程式雜訊；載好後所有黏土材質重編一次改用貼圖。 */
+const TEX = { state: PK.art !== 'clay' || new URLSearchParams(location.search).get('tex') === 'off' ? 'off' : 'wait',   // 舊畫面不下載貼圖
+   tex: { value: null }, mats: new Set(), ms: 0 };
+if (TEX.state === 'wait'){
+  const av = window.PK_CFG && PK_CFG.av ? '?v=' + encodeURIComponent(PK_CFG.av) : '';
+  const names = ['print', 'smear', 'scrape', 'clod'], t0 = performance.now();
+  Promise.all(names.map(n => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => no(new Error(n)); im.src = 'assets/clay/clay_' + n + '.webp' + av; })))
+    .then(ims => {
+      const N = ims[0].naturalWidth, cv = document.createElement('canvas'); cv.width = cv.height = N;
+      const g = cv.getContext('2d', { willReadFrequently: true }), data = new Uint8Array(N * N * 4);
+      ims.forEach((im, c) => { if (im.naturalWidth !== N || im.naturalHeight !== N) throw new Error('size'); g.clearRect(0, 0, N, N); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, N, N).data; for (let i = 0, j = c; i < N * N; i++, j += 4) data[j] = d[i * 4]; });
+      const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+      TEX.tex.value = t; TEX.state = 'tex'; TEX.ms = Math.round(performance.now() - t0);
+      TEX.mats.forEach(m => { m.needsUpdate = true; });
+    }).catch(e => { TEX.state = 'noise'; console.warn('黏土貼圖載不到，改用程式雜訊：', e.message); });
+}
 
 // 手捏的起伏、淡指紋、飽和度；用螢幕導數做凹凸，不需要法線貼圖
 const NOISE = `
@@ -36,8 +56,13 @@ function mat(opt = {}){
   const fine = opt.fine !== false;
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: opt.flat !== false, roughness: opt.rough ?? 0.75, metalness: 0, side: opt.side ?? THREE.FrontSide });
   const sat = opt.sat ?? 1.25, print = opt.print ?? 1.4, amp = opt.amp ?? 0.12, pr = opt.pr ?? 0.15;
+  // 貼圖版：scale＝[抹痕與刮痕一張圖鋪幾公尺, 指紋與土塊一張圖鋪幾公尺]；w＝[指紋, 抹痕, 刮痕, 土塊] 各佔多少凹凸
+  const sc = opt.scale ?? [12, 4], tw = opt.w ?? [0.6, 1.0, 0, 0.8];
+  if (fine) TEX.mats.add(m);
   m.onBeforeCompile = sh => {
+    const useTex = fine && TEX.state === 'tex';
     sh.uniforms.uClay = { value: new THREE.Vector4(1 / print, amp, sat, pr) }; sh.uniforms.uFade = U.fade;
+    if (useTex){ sh.uniforms.uTex = TEX.tex; sh.uniforms.uTS = { value: new THREE.Vector2(1 / sc[0], 1 / sc[1]) }; sh.uniforms.uTW = { value: new THREE.Vector4(tw[0], tw[1], tw[2], tw[3]) }; }
     if (!fine){   // 只調顏色（先套用呼叫端自己的修改，再加飽和度）
       if (opt.patch) opt.patch(sh);
       sh.fragmentShader = 'uniform vec4 uClay;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
@@ -45,8 +70,27 @@ function mat(opt = {}){
       return;
     }
     sh.vertexShader = 'varying vec3 vOP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vOP = position;');
-    sh.fragmentShader = 'uniform vec4 uClay;\nuniform vec2 uFade;\nvarying vec3 vOP;\n' + NOISE + BUMP + sh.fragmentShader
-      .replace('#include <color_fragment>', `#include <color_fragment>
+    sh.fragmentShader = 'uniform vec4 uClay;\nuniform vec2 uFade;\nvarying vec3 vOP;\n' + (useTex ? 'uniform sampler2D uTex;\nuniform vec2 uTS;\nuniform vec4 uTW;\n' : '') + NOISE + BUMP + sh.fragmentShader
+      .replace('#include <color_fragment>', useTex ? `#include <color_fragment>
+        float cDet = 1.0 - smoothstep(uFade.x, uFade.y, length(vViewPosition));      // 離鏡頭遠就淡出指紋與起伏（省效能、不閃爍）
+        float cLump = 0.5, cPr = 0.0, cH = 0.0;
+        if (cDet > 0.01){
+          vec3 tN = normalize(cross(dFdx(vOP), dFdy(vOP)));
+          vec3 tw = pow(abs(tN), vec3(4.0)); tw /= tw.x + tw.y + tw.z;                 // 三面投影的權重
+          vec3 pc = vOP * uTS.x, pf = vOP * uTS.y + 0.37;
+          vec4 tc = vec4(0.0), tf = vec4(0.0);
+          if (tw.x > 0.03){ tc += texture2D(uTex, pc.zy) * tw.x; tf += texture2D(uTex, pf.zy) * tw.x; }
+          if (tw.y > 0.03){ tc += texture2D(uTex, pc.xz) * tw.y; tf += texture2D(uTex, pf.xz) * tw.y; }
+          if (tw.z > 0.03){ tc += texture2D(uTex, pc.xy) * tw.z; tf += texture2D(uTex, pf.xy) * tw.z; }
+          tc /= tw.x * step(0.03, tw.x) + tw.y * step(0.03, tw.y) + tw.z * step(0.03, tw.z);   // 略過的面不算進權重
+          tf /= tw.x * step(0.03, tw.x) + tw.y * step(0.03, tw.y) + tw.z * step(0.03, tw.z);
+          cLump = tc.g;                                                                  // 抹痕＝手捏的大起伏（0.5 是平）
+          cPr = smoothstep(0.0, 0.3, 0.5 - tf.r) * uClay.w / 0.15;                        // 指紋的凹槽
+          cH = ((tc.g - 0.5) * 1.6 * uTW.y + (tf.r - 0.5) * 0.9 * uTW.x + (tc.b - 0.5) * 1.2 * uTW.z + (tf.a - 0.5) * 0.9 * uTW.w) * cDet;
+        }
+        { vec3 c = diffuseColor.rgb; float l = dot(c, vec3(0.299, 0.587, 0.114));
+          c = clamp(mix(vec3(l), c, uClay.z) * 1.02, 0.0, 1.0) * (1.0 + (cLump - 0.5) * 0.2 * cDet) * (1.0 - 0.08 * cPr * cDet);
+          diffuseColor.rgb = c; }` : `#include <color_fragment>
         vec3 cP = vOP * uClay.x;
         float cDet = 1.0 - smoothstep(uFade.x, uFade.y, length(vViewPosition));      // 離鏡頭遠就淡出指紋與起伏（省效能、不閃爍）
         cDet *= 1.0 - smoothstep(0.05, 0.14, length(fwidth(cP)));
@@ -65,7 +109,7 @@ function mat(opt = {}){
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = clayBump(-vViewPosition, normal, cH * uClay.y, faceDirection);`);
   };
-  m.customProgramCacheKey = () => 'clay1' + (fine ? 'f' : 'c');
+  m.customProgramCacheKey = () => 'clay1' + (fine ? (TEX.state === 'tex' ? 't' : 'f') : 'c');
   return m;
 }
 
@@ -99,6 +143,6 @@ const PAL = {
   bed: '#a07c52', mud: '#aa8250', riverFar: '#3f9fa4'
 };
 
-PK.clay = { mat, light, setEco, PAL, U, KEY, on: PK.art === 'clay' };
+PK.clay = { mat, light, setEco, PAL, U, KEY, TEX, on: PK.art === 'clay' };
 })();
 </script>
