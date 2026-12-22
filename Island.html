@@ -55,7 +55,7 @@ PK.budget = {
   // 黏土模型風（Clay.html；美術改版第 1 步）：細節（指紋、起伏）淡出的距離、暖光、材質數字，全部從這裡讀
   clay: {
     fade: { hi: [35, 60], eco: [20, 35] },   // 指紋與起伏在這個距離區間漸漸消失（公尺）；超過就只剩顏色
-    sat: { ground: 1.15, far: 1.12 },         // 地面（最細兩層）、遠處粗層地形的飽和度倍率
+    sat: { ground: 1.035, far: 1.035 },         // 地面（最細兩層）、遠處粗層地形的飽和度倍率
     light: { warm: '#ffc07a', sunWarm: 0.45, hemiWarm: 0.25, hemiK: 1.1, expK: 1.05, shadowRadius: 4, fogK: 1.6, dayFrom: 0.25, dayTo: 0.6 }   // dayFrom/To：太陽高度（sin）從多少到多少暖色漸漸加滿
   },
   // 植物的距離門檻（離鏡頭多遠換哪一級細節）：near＝近級樹、mid＝中級樹、ground＝草叢等低矮植物
@@ -624,7 +624,7 @@ function build(seed){
   /* ---------- 7. 地形塊：5 層四分樹、用到才算、分幾次算 ---------- */
   const group = new THREE.Group(); group.userData.cat = 'terrain';
   const CLAYART = PK.art === 'clay';   // 黏土畫面：最細兩層（2.5／5 公尺格）用黏土地面材質，粗層只調飽和度
-  const terrMat = CLAYART ? PK.clay.mat({ flat: true, sat: TB_CLAY.sat.ground, rough: 0.75, print: 1.4, amp: 0.12, pr: 0.15, side: THREE.DoubleSide })
+  const terrMat = CLAYART ? PK.clay.mat({ flat: true, sat: TB_CLAY.sat.ground, rough: 0.86, print: 1.4, amp: 0.085, pr: 0.09, side: THREE.DoubleSide })
     : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
   const terrMatS = CLAYART ? PK.clay.mat({ flat: false, fine: false, sat: TB_CLAY.sat.far, rough: 0.9, side: THREE.DoubleSide, patch: sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); } })
     : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });   // 遠處（第 2 層以上）用平滑明暗，不像近處一片片刻面
@@ -675,7 +675,33 @@ function build(seed){
     const gn = (q) => { const iq = q % M, jq = (q / M) | 0, hl = hp[jq * M + Math.max(iq - 1, 0)], hr = hp[jq * M + Math.min(iq + 1, M - 1)], hu = hp[Math.max(jq - 1, 0) * M + iq], hd = hp[Math.min(jq + 1, M - 1) * M + iq]; const dx = (hl - hr), dz = (hu - hd), dy = 2 * cs, l = Math.hypot(dx, dy, dz); return [dx / l, dy / l, dz / l]; };
     let p = 0, ymin = 1e9, ymax = -1e9;
     const gi0 = t.i * NT, gj0 = t.j * NT;
+    // 黏土地表用共用格點色。外圈取相鄰區塊同一高度場，避免色縫。
+    // hs 是地面高度，hp 含遠景樹冠。只讀 hs，不影響地形、碰撞或植被。
+    const tint = CLAYART ? new Float32Array(M * M * 3) : null;
+    if (tint){
+      for (let j = 0; j < M; j++){
+        for (let i = 0; i < M; i++){
+          const q = j * M + i, x = x0 + i * cs, z = z0 + j * cs, h = hs[q];
+          const l = i ? hs[q-1] : Math.fround(F(Math.max(-HALF, x-cs), z));
+          const r = i < NT ? hs[q+1] : Math.fround(F(Math.min(HALF, x+cs), z));
+          const u = j ? hs[q-M] : Math.fround(F(x, Math.max(-HALF, z-cs)));
+          const d = j < NT ? hs[q+M] : Math.fround(F(x, Math.min(HALF, z+cs)));
+          const steep = Math.hypot(r-l, d-u) / (2 * cs);
+          const conc = ((l+r+u+d)*0.25-h) / cs;
+          const c = cellCol(x, z, h, steep, cs, Math.round((z+HALF)/CELL)*4096 + Math.round((x+HALF)/CELL));
+          // 同一世界座標的色斑不隨細節層切換。凹處偏暗，凸處略亮。
+          const patch = 0.115*nC(x*.027,z*.027) + 0.065*nD(x*.072,z*.072);
+          const gain = (1 + patch) * clamp(1 - conc*.52, .76, 1.055);
+          tint[3*q] = c.r*gain; tint[3*q+1] = c.g*gain; tint[3*q+2] = c.b*gain;
+        }
+        yield;
+      }
+    }
     const push = (x, y, z, r, g, b) => {
+      if (tint){
+        const offset = 3 * (Math.round((z-z0)/cs)*M + Math.round((x-x0)/cs));
+        r = tint[offset]; g = tint[offset+1]; b = tint[offset+2];
+      }
       pos[p] = x; pos[p + 1] = y; pos[p + 2] = z; cl[p] = r; cl[p + 1] = g; cl[p + 2] = b;
       if (nm){ const n = gn(Math.round((z - z0) / cs) * M + Math.round((x - x0) / cs)); nm[p] = n[0]; nm[p + 1] = n[1]; nm[p + 2] = n[2]; }
       p += 3;
@@ -684,16 +710,20 @@ function build(seed){
       for (let i = 0; i < NT; i++){
         const q0 = j * M + i, a00 = hs[q0], a10 = hs[q0 + 1], a01 = hs[q0 + M], a11 = hs[q0 + M + 1];
         const h00 = hp[q0], h10 = hp[q0 + 1], h01 = hp[q0 + M], h11 = hp[q0 + M + 1];
-        const hc = (a00 + a10 + a01 + a11) * 0.25, hs_ = (Math.max(a00, a10, a01, a11) - Math.min(a00, a10, a01, a11)) / cs;
-        const gi = gi0 + i, gj = gj0 + j, kk = gj * 4096 + gi;
-        const c = cellCol(x0 + (i + 0.5) * cs, z0 + (j + 0.5) * cs, hc, hs_, cs, kk);
-        // 接觸暗部（第 5 步，不用 SSAO）：這格比周圍一圈低（凹處、河谷底、崖腳）就暗一點，比周圍高（凸起）亮一點。只在算塊時做一次，畫面執行時零成本。
-        let ao = 0, an = 0;
-        for (let dj = -1; dj <= 2; dj++){ const jj = j + dj; if (jj < 0 || jj >= M) continue; for (let di = -1; di <= 2; di++){ const ii = i + di; if (ii < 0 || ii >= M || (di >= 0 && di <= 1 && dj >= 0 && dj <= 1)) continue; ao += hs[jj * M + ii]; an++; } }
-        const conc = an ? (ao / an - hc) / cs : 0, aoK = conc > 0 ? 1 - Math.min(0.26, conc * 0.4) : 1 + Math.min(0.05, -conc * 0.1);
-        const cr = c.r * aoK, cg = c.g * aoK, cb = c.b * aoK, o = (j * NT + i) * 3; cc[o] = cr; cc[o + 1] = cg; cc[o + 2] = cb;
+        const gi = gi0 + i, gj = gj0 + j;
+        let cr = 0, cg = 0, cb = 0;
+        if (!tint){
+          const hc = (a00 + a10 + a01 + a11) * 0.25, hs_ = (Math.max(a00, a10, a01, a11) - Math.min(a00, a10, a01, a11)) / cs;
+          const kk = gj * 4096 + gi;
+          const c = cellCol(x0 + (i + 0.5) * cs, z0 + (j + 0.5) * cs, hc, hs_, cs, kk);
+          // 接觸暗部（第 5 步，不用 SSAO）：這格比周圍一圈低（凹處、河谷底、崖腳）就暗一點，比周圍高（凸起）亮一點。只在算塊時做一次，畫面執行時零成本。
+          let ao = 0, an = 0;
+          for (let dj = -1; dj <= 2; dj++){ const jj = j + dj; if (jj < 0 || jj >= M) continue; for (let di = -1; di <= 2; di++){ const ii = i + di; if (ii < 0 || ii >= M || (di >= 0 && di <= 1 && dj >= 0 && dj <= 1)) continue; ao += hs[jj * M + ii]; an++; } }
+          const conc = an ? (ao / an - hc) / cs : 0, aoK = conc > 0 ? 1 - Math.min(0.26, conc * 0.4) : 1 + Math.min(0.05, -conc * 0.1);
+          cr = c.r * aoK; cg = c.g * aoK; cb = c.b * aoK; const o = (j * NT + i) * 3; cc[o] = cr; cc[o + 1] = cg; cc[o + 2] = cb;
+        }
         const xa = x0 + i * cs, xb = xa + cs, za = z0 + j * cs, zb = za + cs;
-        const j1 = 0.92 + hash(gi, gj, 11) * 0.16, j2 = 0.92 + hash(gi, gj, 12) * 0.16;
+        const j1 = tint ? 1 : 0.92 + hash(gi, gj, 11) * 0.16, j2 = tint ? 1 : 0.92 + hash(gi, gj, 12) * 0.16;
         if ((gi + gj) & 1){
           push(xa, h00, za, cr * j1, cg * j1, cb * j1); push(xa, h01, zb, cr * j1, cg * j1, cb * j1); push(xb, h10, za, cr * j1, cg * j1, cb * j1);
           push(xb, h10, za, cr * j2, cg * j2, cb * j2); push(xa, h01, zb, cr * j2, cg * j2, cb * j2); push(xb, h11, zb, cr * j2, cg * j2, cb * j2);
@@ -843,7 +873,8 @@ function build(seed){
   const seaFar = new THREE.Mesh(new THREE.RingGeometry(690, 80000, 64, 1).rotateX(-Math.PI / 2), waterMat('#2C6F7B', 0.8, 0, { sea: true }));
   seaFar.position.y = -0.02; seaFar.frustumCulled = false; group.add(seaFar);
   const bedP = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000, 1, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#1E4850', roughness: 1 }));
-  bedP.position.y = -9.6; bedP.frustumCulled = false; group.add(bedP);
+  // 黏土版以背景平面遮住遠海 -9.5 m 的網格邊界，避免高空深度閃爍。
+  bedP.position.y = CLAYART ? -6.5 : -9.6; bedP.frustumCulled = false; group.add(bedP);
   // 湖（含死火山口的湖）：不規則多邊形
   const mkPoly = (cx, cz, lv, rf, extra, mat) => {
     const pos = [], n = 40;

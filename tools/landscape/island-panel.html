@@ -1,0 +1,60 @@
+<style>
+body.capture>#islandTour{display:block!important;position:fixed;inset:0;z-index:110;pointer-events:none;color:#fff;font:14px system-ui,sans-serif}
+#islandTour header{position:absolute;left:20px;top:20px;text-shadow:0 2px 7px #102e28}
+#islandTour b{display:block;letter-spacing:2px;font-size:23px}
+#islandTour nav{pointer-events:auto;display:flex;gap:2px;padding:5px;border:1px solid #ffffff45;background:#14372eee;border-radius:16px;box-shadow:0 4px 15px #091f2033}
+#islandTour button{font:600 14px system-ui;letter-spacing:1px;color:#f5faef;padding:10px 13px;background:none;border:0;border-radius:11px;white-space:nowrap;cursor:pointer}
+#islandTour button:hover{background:#ffffff22}
+#islandTour button.on{background:#f8edc3;color:#203c30}
+#islandTour aside{position:absolute;right:18px;top:18px;display:grid;justify-items:end;gap:6px}
+#islandTour footer{position:absolute;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);display:grid;justify-items:center;gap:8px}
+#islandTour small,#islandTour output{background:#0c2824d9;border-radius:11px;padding:7px 12px;white-space:nowrap;font:12px system-ui}
+#islandTour output{display:inline-block;margin-top:9px;line-height:1.65}
+@media(max-width:620px){
+#islandTour header{left:9px;top:12px}#islandTour b{font-size:18px}
+#islandTour aside{top:9px;right:8px}#islandTour button{font-size:12px;letter-spacing:0;padding:9px 7px}
+#islandTour small{display:none}#islandTour output{padding:6px 8px;font-size:11px}
+#islandTour footer nav{display:grid;grid-template-columns:repeat(3,1fr);width:min(94vw,350px)}
+}
+@media(max-height:480px){#islandTour small{display:none}#islandTour footer{bottom:7px}#islandTour button{font-size:12px;padding:6px 9px}}
+</style>
+<section id="islandTour">
+<header>小園長　/　地景試作 02<b>全島巡覽</b><output id="terrainRead">準備地形中…</output></header>
+<aside><nav id="looks"><button>原版</button><button>微縮黏土</button></nav><nav id="qualityPick"><button>高畫質</button><button>省電</button></nav><nav><button id="runTour">播放動態</button></nav></aside>
+<footer><small>拖曳旋轉　·　右鍵或雙指平移　·　滾輪或雙指縮放　·　切換畫風會保留視角並重新載入</small><nav id="anchors"><button>全島</button><button>山脈</button><button>林下</button><button>河岸</button><button>海岸</button><button>園區入口</button></nav></footer>
+</section>
+<script>
+(()=>{
+ const P=window.__park, cfg=/*CAMERAS*/, resolve=/*RESOLVE*/;
+ const el=id=>document.getElementById(id), state=window.previewState;
+ const old=PK.art==='old', eco=state.get('q')==='eco';
+ const mark=(id,i)=>Array.from(el(id).children).forEach((b,j)=>{b.classList.toggle('on',i===j);b.setAttribute('aria-pressed',i===j)});
+ let active=0;
+ function jump(i){
+   const views=resolve({...cfg,width:innerWidth,height:innerHeight});
+   if(i===0) views[0].dist*=innerHeight<500?1.30:1.13;
+   P.capView(views[i]);P.cam.hold=true;active=i;mark('anchors',i);
+ }
+ const keys=['tx','tz','dist','yaw','pitch','lift'];
+ const v=(state.get('view')||'').split(',').map(Number);
+ if(v.length===6&&v.every(Number.isFinite)&&v.every(x=>Math.abs(x)<20000)){
+   P.capView(Object.fromEntries(keys.map((k,i)=>[k,v[i]])));P.cam.hold=true;active=Number(state.get('a')??-1);
+ }else jump(0);
+ mark('anchors',active);mark('looks',old?0:1);mark('qualityPick',eco?1:0);
+ function change(k,value){
+   const s=new URLSearchParams({art:old?'old':'clay',q:eco?'eco':'hi',view:keys.map(k=>P.cam[k]).join(','),a:active});
+   s.set(k,value);location.hash=s.toString();location.reload();
+ }
+ Array.from(el('anchors').children).forEach((b,i)=>b.onclick=()=>jump(i));
+ Array.from(el('looks').children).forEach((b,i)=>b.onclick=()=>{if(i===Number(old))change('art',i?'clay':'old')});
+ Array.from(el('qualityPick').children).forEach((b,i)=>b.onclick=()=>{if(i!==Number(eco))change('q',i?'eco':'hi')});
+ el('runTour').onclick=()=>{window.previewPaused=!window.previewPaused;el('runTour').textContent=window.previewPaused?'播放動態':'定格比較'};
+ for(const k of ['wheel','pointerdown'])P.renderer.domElement.addEventListener(k,()=>{active=-1;mark('anchors',-1)});
+ let start=performance.now(),frame=P.renderer.info.render.frame;
+ setInterval(()=>{
+   const m=P.renderer.info.render,now=performance.now(),fps=Math.round((m.frame-frame)*1000/(now-start));
+   start=now;frame=m.frame;
+   el('terrainRead').innerHTML=(P.W.pending()||P.PL.pending()?'載入中':fps+' FPS')+'　'+Math.round(P.cam.dist)+' m<br>'+m.triangles.toLocaleString()+' 面 · '+m.calls+' 次繪製';
+ },800);
+})();
+</script>
