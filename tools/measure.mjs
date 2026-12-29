@@ -53,14 +53,18 @@ for (const gfx of ['hi', 'eco']){
   out[gfx].open = await pg.evaluate(() => { const W = window.__park.W; return { readyMs: W.stats.readyAt, buildMs: Math.round(W.stats.build), tiles: W.stats.built }; });
   const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && !(P.DN && !P.DN.ready) && i > 3) break; } return P.W.pending(); });
   for (const [name] of VIEWS){
-    await pg.evaluate(name => {
+    const has = await pg.evaluate(name => {
       const P = window.__park, cam = P.cam, PK = window.PK;
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, 414 / 896);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
-      const to = PK.perf.VIEWS.find(v => v.name === name).to(PK.perf.ctx(P.W, P.DN, P.BD, over));
+      const v = PK.perf.VIEWS.find(v => v.name === name); if (!v) return false;   // --dir 量舊版時，舊版沒有的角度略過
+      const far = ((PK.budget.cam || {}).farSpan || 500) / (2 * tv * Math.min(1, 414 / 896));   // 玩家能拉到的最遠距離
+      const to = v.to(PK.perf.ctx(P.W, P.DN, P.BD, over, far));
       if (to.min !== undefined){ P.VIEW.lock = true; P.VIEW.min = to.min; delete to.min; } else P.VIEW.lock = false;   // 入口區的角度固定畫面時間，直升機才一定在畫面裡
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));
+      return true;
     }, name);
+    if (!has) continue;
     const left = await settle();
     const r = await pg.evaluate(() => { const P = window.__park; return window.PK.perf.measure(P.renderer, P.scene, P.camera, P.renderer.getPixelRatio() > 1.2 ? 'hi' : 'eco'); });
     r.pending = left;
@@ -109,7 +113,7 @@ await browser.close(); server.close();
 
 // 表格
 const VN = VIEWS.map(v => v[0]);
-const row = (g, v) => { const r = out[g].views[v], c = r.cats; const e = k => c[k] ? `${c[k].calls}+${c[k].sCalls}` : '0';
+const row = (g, v) => { const r = out[g].views[v]; if (!r) return `| ${g === 'hi' ? '高' : '省電'} | ${v} | （這版沒有） |||||||`; const c = r.cats; const e = k => c[k] ? `${c[k].calls}+${c[k].sCalls}` : '0';
   return `| ${g === 'hi' ? '高' : '省電'} | ${v} | ${Math.round(r.total.effTri / 1000) / 10} 萬 | ${r.total.calls} | ${e('terrain')} | ${e('plants')} | ${e('dino')} | ${e('building')} | ${e('people')} |`; };
 const lines = ['| 畫質 | 角度 | 三角形（有效，含影子） | 繪製次數（含影子） | 地形＋水＋天空（畫面+影子） | 植物（畫面+影子） | 恐龍（畫面+影子） | 建築（畫面+影子） | 直升機（畫面+影子） |', '|---|---|---|---|---|---|---|---|'];
 for (const g of ['hi', 'eco']) for (const v of VN) lines.push(row(g, v));

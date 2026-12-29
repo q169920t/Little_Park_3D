@@ -73,10 +73,10 @@ function applySave(raw){
   let o; try { o = JSON.parse(raw); } catch (e) { return false; }
   const s = migrate(o);
   if (!s) return false;
-  S = s; buildIsland(S.seed); overview(true); updateHud();
+  S = s; buildIsland(S.seed); parkView(true); updateHud();
   return true;
 }
-function startNew(){ S = newPark(); buildIsland(S.seed); overview(true); updateHud(); }
+function startNew(){ S = newPark(); buildIsland(S.seed); parkView(true); updateHud(); }
 
 /* ================= 3D 畫面：基礎 ================= */
 const cv = $id('cv');
@@ -121,7 +121,7 @@ function resize(){
   renderer.setSize(vw, vh, false);
   camera.aspect = vw / Math.max(1, vh); camera.updateProjectionMatrix();
 }
-window.addEventListener('resize', resize);
+window.addEventListener('resize', () => { resize(); if (gesture) gBase(gesture); cam.chk = BC.back; if (mapOpen) mapDraw(); });   // 轉向、改視窗大小：範圍重算，超出就退回來
 
 /* ================= 小島：地形與水（Island.html）、植被（Plants.html） =================
    島完全由 seed 決定；同一個 seed 已經蓋好就不重蓋。 */
@@ -138,8 +138,8 @@ function buildIsland(seed){
   PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside, excludeBig: BD.bigExclude }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
   DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
-  cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
-  updateCamera(); W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
+  if (Q_CAPTURE){ cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)); updateCamera(); } else parkView(true);
+  W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
 }
 const islandR = () => W ? W.R : 2000;
@@ -153,12 +153,73 @@ let lightSt = SKY.apply(720);
 /* ================= 鏡頭 =================
    觸控：單指旋轉；雙指縮放、平移（兩指轉動也能旋轉）。滑鼠：左鍵旋轉、右鍵或 Shift 拖曳平移、滾輪縮放。
    鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
-const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null, lift: 0, hold: false };   // lift：看的中心點比地面高多少（跟隨恐龍、看建築時用）；hold：lift 先留著，碰一下畫面才慢慢放掉
-const PITCH_MIN = Q_LOOK ? -0.3 : 0.22, PITCH_MAX = 1.42, DIST_MIN = Q_LOOK ? 0.6 : 10, DIST_MAX = 16000;
-function clampCam(){
-  cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX);
-  cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX);
-  const r = Math.hypot(cam.tx, cam.tz), lim = islandR() * 1.1;
+const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null, lift: 0, hold: false, chk: 0, back: null, foc: null };   // lift：看的中心點比地面高多少（跟隨恐龍、看建築時用）；hold：lift 先留著，碰一下畫面才慢慢放掉
+const PITCH_MIN = Q_LOOK ? -0.3 : 0.22, PITCH_MAX = 1.42;
+/* 縮放上下限：數字在 PK.budget.cam，用「畫面短邊看得到幾公尺」換算成距離，所以直式、橫式、iPad 看到的寬度一樣。
+   DIST_MIN／DIST_MAX 是不受限制時（截圖模式、?dino=look、效能測試、☰「鏡頭限制：關」）的範圍；驗收工具直接改 cam 的數字，也不會被拉回來（只有手勢、滾輪、轉向、取消跟隨之後才檢查 cam.chk）。 */
+const DIST_MIN = Q_LOOK ? 0.6 : 10, DIST_MAX = 16000, BC = PK.budget.cam;
+let camLimit = true;   // ☰「鏡頭限制（測試）」；不記住，重新整理就回到開
+const limited = () => camLimit && !Q_CAPTURE && !Q_LOOK && !PT;
+const camMaxSpan = () => BC.farSpan;   // 最遠看到多寬（公尺）：之後由任務章節決定
+const spanK = () => 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(1, vw / Math.max(1, vh));   // 距離 × 這個數＝畫面短邊看到幾公尺
+const farDist = () => camMaxSpan() / spanK();
+function camRange(fol){
+  if (!limited()) return { lo: DIST_MIN, hi: DIST_MAX };
+  const n = fol ? BC.follow : BC.near, hi = farDist();
+  return { lo: Math.min(hi, Math.max(n.span / spanK(), n.dist)), hi };
+}
+const inRange = (d, fol) => { const r = camRange(fol); return clamp(d, r.lo, r.hi); };
+const panLim = () => islandR() * 1.1;
+// 拉過頭：超出 over 時實際只走 soft(over, 上限)，剛開始跟著手，越拉越重，永遠到不了上限；unsoft 是反過來算
+const soft = (o, L) => L * (1 - Math.exp(-o / L)), unsoft = (o, L) => -L * Math.log(1 - Math.min(o / L, 0.97));
+const OV = Math.log(1 + BC.over);
+/* 手勢的「沒有阻力的位置」：g.raw 距離、g.rx／g.rz 中心；畫面上的 cam 由它加上阻力算出來，範圍內兩者相同 */
+function gBase(g){
+  const r = camRange(follow), d = cam.dist, up = Math.log(d / r.hi), dn = Math.log(r.lo / d);
+  g.lo = r.lo; g.hi = r.hi; g.raw = d;
+  if (up > 0){ if (up < OV) g.raw = r.hi * Math.exp(unsoft(up, OV)); else g.hi = d; }        // 本來就遠遠超出（剛取消跟隨、剛轉向）：先以現在的位置當界線，放手再退回
+  else if (dn > 0){ if (dn < OV) g.raw = r.lo / Math.exp(unsoft(dn, OV)); else g.lo = d; }
+  const R = Math.hypot(cam.tx, cam.tz), lim = panLim(), k = R > lim && limited() ? (lim + unsoft(R - lim, panRoom())) / R : 1;
+  g.rx = cam.tx * k; g.rz = cam.tz * k;
+}
+const panRoom = () => Math.max(1, cam.dist * spanK() * BC.panOver);
+function gZoom(g, f){
+  if (!limited()){ cam.dist = g.raw = clamp(g.raw * f, DIST_MIN, DIST_MAX); return; }
+  g.raw = clamp(g.raw * f, g.lo * Math.exp(-OV * 4), g.hi * Math.exp(OV * 4));
+  cam.dist = g.raw > g.hi ? g.hi * Math.exp(soft(Math.log(g.raw / g.hi), OV)) : g.raw < g.lo ? g.lo / Math.exp(soft(Math.log(g.lo / g.raw), OV)) : g.raw;
+}
+function gPan(g, x, z){   // 中心移到（沒有阻力的）x、z
+  let R = Math.hypot(x, z); const lim = panLim(), room = panRoom();
+  if (R <= lim){ cam.tx = g.rx = x; cam.tz = g.rz = z; return; }
+  if (!limited()){ cam.tx = g.rx = x * lim / R; cam.tz = g.rz = z * lim / R; return; }
+  if (R > lim + room * 4){ const k = (lim + room * 4) / R; x *= k; z *= k; R *= k; }
+  g.rx = x; g.rz = z; const k = (lim + soft(R - lim, room)) / R; cam.tx = x * k; cam.tz = z * k;
+}
+/* 彈回範圍內：cam.chk＝要檢查（數字是彈回秒數），等手指都放開、沒有飛行動畫、沒有視窗擋著才做。
+   距離和中心一起直線變化，手指最後碰的那一點地面全程不動 */
+function camBackTick(dt){
+  if (cam.anim) cam.back = null;
+  if (cam.chk && !pointers.size && !cam.anim && !PT && modal.hidden){
+    const d = inRange(cam.dist, follow), f = d / cam.dist, dur = cam.chk, p = cam.foc; cam.chk = 0; cam.foc = null;
+    let x = cam.tx, z = cam.tz;
+    if (!follow){
+      const g = p && f !== 1 ? groundAt(p.x, p.y) : null;
+      if (g){ x = g.x - (g.x - x) * f; z = g.z - (g.z - z) * f; }
+      const R = Math.hypot(x, z), lim = panLim(); if (R > lim){ x *= lim / R; z *= lim / R; }
+    }
+    cam.back = Math.abs(f - 1) > 1e-4 || Math.hypot(x - cam.tx, z - cam.tz) > 0.01 ? { d0: cam.dist, d1: d, x0: cam.tx, z0: cam.tz, x1: x, z1: z, pan: !follow, t: 0, dur } : null;
+  }
+  const b = cam.back; if (!b) return;
+  b.t = Math.min(1, b.t + dt / b.dur);
+  const k = 1 - Math.pow(1 - b.t, 3);
+  cam.dist = b.d0 + (b.d1 - b.d0) * k;
+  if (b.pan && !follow){ cam.tx = b.x0 + (b.x1 - b.x0) * k; cam.tz = b.z0 + (b.z1 - b.z0) * k; }
+  if (b.t >= 1) cam.back = null;
+}
+const clampPitch = () => { cam.pitch = clamp(cam.pitch, PITCH_MIN, PITCH_MAX); };
+function clampCam(){   // 不受縮放限制的夾法（驗收工具 capView 用）
+  cam.dist = clamp(cam.dist, DIST_MIN, DIST_MAX); clampPitch();
+  const r = Math.hypot(cam.tx, cam.tz), lim = panLim();
   if (r > lim){ cam.tx *= lim / r; cam.tz *= lim / r; }
 }
 function updateCamera(){
@@ -182,15 +243,18 @@ function updateCamera(){
   const fk = lightSt ? lightSt.fk : 1;
   scene.fog.near = Math.max(120, cam.dist * 0.9) * fk; scene.fog.far = Math.max(900, cam.dist * 3.2) * fk;
 }
-// 全島總覽的距離：直式手機畫面比較窄，要拉遠一點才放得下整座島
+// 看得到整座島的距離（玩家拉不到這麼遠，只給效能量測比較用）
 function overDist(){
   const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * Math.max(0.3, vw / Math.max(1, vh));
   return clamp(islandR() * 1.08 / Math.min(tv * 1.25, th), 150, DIST_MAX);   // 大島：直式手機要拉到約 1 萬多公尺才放得下全島（含小島）
 }
-function overview(now){
-  const to = { tx: 0, tz: 0, dist: overDist(), yaw: cam.yaw, pitch: 0.68, lift: 0 };
-  stopFollow();
-  if (now){ Object.assign(cam, to); cam.anim = null; updateCamera(); return; }
+// 園區總覽：入口區，拉到目前允許的最遠
+function parkView(now){
+  if (!BD) return;
+  // 截圖模式的開場維持舊的全島位置：地形細節在兩級交界處會記得上一個鏡頭，開場換位置會讓截圖和基準差一點點
+  const e = Q_CAPTURE ? { x: 0, z: 0 } : BD.focus('entry'), to = { tx: e.x, tz: e.z, dist: Q_CAPTURE ? overDist() : farDist(), yaw: cam.yaw, pitch: 0.68, lift: 0 };
+  stopFollow(); cam.hold = false;
+  if (now){ Object.assign(cam, to, { anim: null, back: null, chk: 0 }); cam.ty = Math.max(0, W.hAt(e.x, e.z)); updateCamera(); return; }
   cam.anim = { from: camFrom(), to, t: 0 };
 }
 const camFrom = () => ({ tx: cam.tx, tz: cam.tz, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, lift: cam.lift });
@@ -213,15 +277,15 @@ function groundAt(px, py){
   const t = (cam.ty - o.y) / d.y;
   return { x: o.x + d.x * t, z: o.z + d.z * t };
 }
-function anchorTo(wp, px, py){
+function anchorTo(gs, wp, px, py){   // gs：手勢（見 gBase）
   if (!wp) return;
   const g = groundAt(px, py); if (!g) return;
-  cam.tx += wp.x - g.x; cam.tz += wp.z - g.z; clampCam();
+  gPan(gs, gs.rx + wp.x - g.x, gs.rz + wp.z - g.z);
 }
 const pointers = new Map();
 let gesture = null, tap = null;
 // 點一下就飛過去：鏡頭很遠時，點地面任何地方，鏡頭平順飛到那裡並拉近（沿著視線一步步找地面，不用地形網格做碰撞）
-const FLY_FROM = 400;
+const flyFrom = () => Math.min(BC.fly.dist, farDist() * BC.fly.k);
 function pickGround(px, py){
   updateCamera();
   _ndc.set(px / vw * 2 - 1, -(py / vh) * 2 + 1); _ray.setFromCamera(_ndc, camera);
@@ -240,9 +304,9 @@ function pickGround(px, py){
   return null;
 }
 function flyTo(p){
-  const lim = islandR() * 1.1, r = Math.hypot(p.x, p.z), k = r > lim ? lim / r : 1, x = p.x * k, z = p.z * k;
+  const lim = panLim(), r = Math.hypot(p.x, p.z), k = r > lim ? lim / r : 1, x = p.x * k, z = p.z * k;
   const far = Math.hypot(x - cam.tx, z - cam.tz);
-  cam.anim = { from: camFrom(), to: { tx: x, tz: z, dist: 160, yaw: cam.yaw, pitch: 0.62, lift: 0 }, t: 0, dur: clamp(0.9 + far / 2500, 0.9, 2.2) };
+  cam.anim = { from: camFrom(), to: { tx: x, tz: z, dist: inRange(160), yaw: cam.yaw, pitch: 0.62, lift: 0 }, t: 0, dur: clamp(0.9 + far / 2500, 0.9, 2.2) };
 }
 /* ---- 跟隨恐龍：鏡頭中心平順追著恐龍身體（約 0.5 秒追上，走路的上下起伏不會讓畫面晃）；繞著轉、縮放照常 ---- */
 let follow = null;
@@ -262,10 +326,10 @@ function followDino(d){
   if (!W || !d) return;
   follow = d; cam.hold = false; followUi();
   // 飛到恐龍側前方、略高的位置（三角龍約 18 公尺、腕龍約 40 公尺），之後開始跟隨
-  const to = { tx: d.x, tz: d.z, dist: d.sp.key === 'bra' ? 40 : 18, yaw: yawNear(d.yaw + 0.8), pitch: 0.34, lift: d.sp.camY * 0.45 };
+  const to = { tx: d.x, tz: d.z, dist: inRange(d.sp.key === 'bra' ? 40 : 18, true), yaw: yawNear(d.yaw + 0.8), pitch: 0.34, lift: d.sp.camY * 0.45 };
   cam.anim = { from: camFrom(), to, t: 0, dur: clamp(0.9 + Math.hypot(d.x - cam.tx, d.z - cam.tz) / 2500, 0.9, 2.2), follow: d };
 }
-function stopFollow(){ if (!follow) return; follow = null; followUi(); }
+function stopFollow(){ if (!follow) return; follow = null; cam.chk = BC.backFollow; followUi(); }   // 比一般的最近還近：平順退回
 function followTick(dt){
   if (follow){
     if (!cam.anim){
@@ -278,15 +342,16 @@ const two = () => { const [a, b] = [...pointers.values()]; return { mx: (a.x + b
 cv.addEventListener('pointerdown', e => {
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  cam.anim = null; cam.hold = false; closeMenu();
+  cam.anim = null; cam.back = null; cam.chk = cam.chk || BC.back; cam.hold = false; closeMenu();
   tap = pointers.size === 1 && !(e.pointerType === 'mouse' && (e.button !== 0 || e.shiftKey)) ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+  cam.foc = null;
   if (e.pointerType === 'mouse'){
     const pan = e.button === 2 || e.button === 1 || e.shiftKey;
     gesture = pan ? { mode: 'pan', anchor: groundAt(e.clientX, e.clientY) } : { mode: 'orbit', lx: e.clientX, ly: e.clientY };
-    return;
+    gBase(gesture); return;
   }
   if (pointers.size === 1) gesture = { mode: 'orbit', lx: e.clientX, ly: e.clientY };
-  else if (pointers.size === 2){ const t = two(); gesture = { mode: 'multi', lx: t.mx, ly: t.my, ld: t.d, la: t.ang, mv: 0 }; }
+  else if (pointers.size === 2){ const t = two(); gesture = { mode: 'multi', lx: t.mx, ly: t.my, ld: t.d, la: t.ang, sx: t.mx, sy: t.my, sd: t.d }; gBase(gesture); }
 });
 cv.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
@@ -295,16 +360,18 @@ cv.addEventListener('pointermove', e => {
   if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
   if (g.mode === 'orbit'){
     cam.yaw -= (e.clientX - g.lx) * 0.006; cam.pitch += (e.clientY - g.ly) * 0.005;
-    g.lx = e.clientX; g.ly = e.clientY; clampCam();
+    g.lx = e.clientX; g.ly = e.clientY; clampPitch();
   } else if (g.mode === 'pan'){
-    stopFollow(); anchorTo(g.anchor, e.clientX, e.clientY);
+    if (follow){ stopFollow(); gBase(g); }
+    if (g.anchor){ const p = groundAt(e.clientX, e.clientY); if (p) gPan(g, cam.tx + g.anchor.x - p.x, cam.tz + g.anchor.z - p.z); }
   } else if (g.mode === 'multi' && pointers.size >= 2){
     const t = two(), wp = groundAt(g.lx, g.ly);
-    cam.dist *= g.ld / Math.max(10, t.d);
+    gZoom(g, g.ld / Math.max(10, t.d));
     let da = t.ang - g.la; da = Math.atan2(Math.sin(da), Math.cos(da));
-    cam.yaw += da; clampCam();
-    if (follow){ g.mv += Math.hypot(t.mx - g.lx, t.my - g.ly); if (g.mv > 40) stopFollow(); }   // 跟隨中：雙指縮放、轉動不取消，平移超過約 40 點才取消
-    if (!follow) anchorTo(wp, t.mx, t.my);
+    cam.yaw += da;
+    if (follow){ if (Math.hypot(t.mx - g.sx, t.my - g.sy) - Math.abs(t.d - g.sd) / 2 > 40){ stopFollow(); gBase(g); } }   // 跟隨中：雙指縮放、轉動不取消，平移超過約 40 點才取消（看中點總共移了多遠，扣掉「一指不動、另一指張開」自然造成的移動；不可累加每次的移動量，兩指訊號一前一後到，光縮放就會累加到 40）
+    if (!follow) anchorTo(g, wp, t.mx, t.my);
+    cam.foc = { x: t.mx, y: t.my };
     g.lx = t.mx; g.ly = t.my; g.ld = t.d; g.la = t.ang;
   }
 });
@@ -315,7 +382,7 @@ function endPointer(e){
     if (d) followDino(d);   // 點到恐龍：飛過去並跟隨
     else {
       stopFollow();
-      if (cam.dist > FLY_FROM){ const p = pickGround(tap.x, tap.y); if (p) flyTo(p); }
+      if (cam.dist > flyFrom()){ const p = pickGround(tap.x, tap.y); if (p) flyTo(p); }
     }
   }
   tap = null;
@@ -327,22 +394,46 @@ cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', endPointer);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('wheel', e => {
-  e.preventDefault(); cam.anim = null; cam.hold = false;
+  e.preventDefault(); cam.anim = null; cam.back = null; cam.hold = false;
   const wp = groundAt(e.clientX, e.clientY);
-  cam.dist *= Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0013)); clampCam();
-  if (!follow) anchorTo(wp, e.clientX, e.clientY);
+  let s = e.deltaY * (e.ctrlKey ? 0.01 : 0.0013);
+  if (limited()){   // 滾輪不超出：離上下限近了就變慢，到了就停
+    const r = camRange(follow), m = Math.max(0, s > 0 ? Math.log(r.hi / cam.dist) : Math.log(cam.dist / r.lo));
+    s = Math.sign(s) * Math.min(Math.abs(s) * clamp(m / BC.wheelSoft, 0.12, 1), m);
+  }
+  cam.dist = limited() ? cam.dist * Math.exp(s) : clamp(cam.dist * Math.exp(s), DIST_MIN, DIST_MAX);
+  if (!follow && wp){ const p = groundAt(e.clientX, e.clientY); if (p){ cam.tx += wp.x - p.x; cam.tz += wp.z - p.z; const R = Math.hypot(cam.tx, cam.tz), lim = panLim(); if (R > lim){ cam.tx *= lim / R; cam.tz *= lim / R; } } }
+  if (!pointers.size){ cam.foc = { x: e.clientX, y: e.clientY }; cam.chk = cam.chk || BC.back; }
 }, { passive: false });
 // Safari 的系統縮放手勢不要放大整個網頁
 window.addEventListener('gesturestart', e => e.preventDefault());
 window.addEventListener('gesturechange', e => e.preventDefault());
-$id('homeBtn').addEventListener('click', () => overview(false));
+$id('homeBtn').addEventListener('click', () => { if (!PT) parkView(false); });
+/* ---- 全島地圖（圖由 Map.html 畫）：開著時 3D 不畫、遊戲時間暫停 ---- */
+let mapOpen = false;
+const mapP = $id('mapP'), mapCv = $id('mapCv');
+const mapDraw = () => PK.map.draw(mapCv, W, BD, camera, vw, vh);
+function openMap(){
+  if (!W || !BD || PT || mapOpen) return;
+  mapOpen = true; mapP.hidden = false; closeMenu();
+  const go = () => { if (!mapOpen) return; mapDraw(); $id('mapMsg').textContent = '點一下，飛到那裡'; };
+  if (PK.map.ready(W)) go(); else { $id('mapMsg').textContent = '地圖繪製中…'; mapCv.width = mapCv.width; setTimeout(go, 40); }   // 第一次要算一下：先讓「繪製中」顯示出來
+}
+function closeMap(){ mapOpen = false; mapP.hidden = true; }
+$id('mapBtn').addEventListener('click', openMap);
+$id('mapX').addEventListener('click', closeMap);
+mapCv.addEventListener('click', e => {   // 用 click（不用 pointerup）：關掉地圖後不會再點到底下的按鈕
+  const p = PK.map.pick(W, e.clientX, e.clientY); if (!p) return;
+  closeMap(); stopFollow(); cam.hold = false; flyTo(p);
+});
+window.addEventListener('keydown', e => { if (e.key === 'Escape' && mapOpen) closeMap(); });
 // 看建築：每按一次依序飛到 遊客中心 → 圍欄大門 → 停機坪（事先調好的角度，方向用入口區算）
 let bviewN = 0;
 $id('bldBtn').addEventListener('click', () => {
   if (!BD || PT) return;
   stopFollow();
   const v = BD.view(bviewN++); cam.hold = true;
-  cam.anim = { from: camFrom(), to: { tx: v.x, tz: v.z, dist: v.dist, yaw: yawNear(v.yaw), pitch: v.pitch, lift: v.lift }, t: 0, dur: clamp(1.2 + Math.hypot(v.x - cam.tx, v.z - cam.tz) / 2500, 1.2, 2.4) };
+  cam.anim = { from: camFrom(), to: { tx: v.x, tz: v.z, dist: inRange(v.dist), yaw: yawNear(v.yaw), pitch: v.pitch, lift: v.lift }, t: 0, dur: clamp(1.2 + Math.hypot(v.x - cam.tx, v.z - cam.tz) / 2500, 1.2, 2.4) };
   toast(v.name, false, 1400);
 });
 $id('followX').addEventListener('click', stopFollow);
@@ -385,7 +476,7 @@ $id('tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-cat]'); if (!b) return;
   cat = cat === b.dataset.cat ? '' : b.dataset.cat; renderTabs(); placeHome();
 });
-// 「全島總覽」按鈕放在工具列上方
+// 「看建築」「園區總覽」「地圖」按鈕放在工具列上方
 function placeHome(){
   const h = $id('tools').getBoundingClientRect().height, tb = $id('timeBar');
   tb.style.bottom = (h + 10) + 'px';
@@ -414,6 +505,7 @@ const toast = (msg, bad, ms) => notify({ msg: String(msg), bad: !!bad, ms });
 /* ================= 視窗 ================= */
 const modal = $id('modal'), card = $id('card');
 function openModal(html, onBind){
+  closeMap();   // 有事要告訴玩家（例如被別台接手）：地圖先收起來
   card.innerHTML = html; modal.hidden = false; card.scrollTop = 0;
   if (onBind) onBind(card);
   const f = card.querySelector('input'); if (f && !TOUCHDEV) f.focus();
@@ -449,6 +541,7 @@ function menuHtml(){
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
     (PK.isDev ? mi('art', '🎨', '美術（測試）', `<span class="gq"><i${PK.art !== 'clay' ? ' class="on"' : ''}>舊</i><i${PK.art === 'clay' ? ' class="on"' : ''}>黏土</i></span>`) : '') +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
+    (PK.isDev ? mi('camlim', '🔒', '鏡頭限制（測試）', `<span class="sw${camLimit ? ' on' : ''}"></span>`) : '') +
     (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('ptest', '⏱️', '效能測試（測試）', '<span style="opacity:.7;font-size:12px">約 5 分鐘</span>') : '') +
     '<div class="sep"></div>' + mi('name', '✏️', '改名字') + mi('out', '🚪', '登出') +
     '<div class="sep"></div>' + mi('adm', '🔧', '管理員');
@@ -473,6 +566,7 @@ mainMenu.addEventListener('click', e => {
   const k = b.dataset.k;
   if (k === 'gfx'){ SET.gfx = SET.gfx === 'eco' ? 'hi' : 'eco'; setSave(); applyGfx(); drawMenu(); toast(SET.gfx === 'eco' ? '省電畫質：解析度和影子降低，比較不燙' : '高畫質', false, 2600); return; }
   if (k === 'art'){ try { localStorage.setItem(PK.clay.KEY, PK.art === 'clay' ? 'old' : 'clay'); } catch (e) {} const u = new URL(location.href); u.searchParams.delete('art'); location.replace(u.toString()); return; }   // 切換美術：存選擇、重新整理（兩套畫法不同時在記憶體）
+  if (k === 'camlim'){ camLimit = !camLimit; cam.chk = BC.back; drawMenu(); return; }
   if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
   closeMenu();
   if (k === 'time') openTimeBar();
@@ -504,7 +598,7 @@ function ptStart(sec){
   const views = PK.perf.VIEWS.filter(v => v.test);
   PT = { views, gfxs: ['hi', 'eco'], gi: 0, vi: -1, ph: 'next', t0: performance.now(), tStart: performance.now(), res: { hi: [], eco: [] }, dpr: {}, aborted: false,
     saved: { gfx: SET.gfx, cam: Object.assign({}, cam, { anim: null }), lock: VIEW.lock, min: VIEW.min }, msgAt: 0 };
-  stopFollow(); closeMenu(); cam.anim = null; cam.hold = false;
+  stopFollow(); closeMenu(); closeMap(); cam.anim = null; cam.back = null; cam.hold = false;
   $id('ptShield').hidden = false; $id('ptStop').onclick = () => ptFinish(true);
   ptUi();
 }
@@ -526,7 +620,7 @@ function ptTick(now, dt){
     P.vi++;
     if (P.vi >= P.views.length){ P.vi = 0; P.gi++; P.gfxInit = false; }
     if (P.gi >= 2) return ptFinish(false);
-    if (!P.gfxInit){ SET.gfx = P.gfxs[P.gi]; applyGfx(); P.dpr[SET.gfx] = renderer.getPixelRatio(); P.ctx = PK.perf.ctx(W, DN, BD, overDist()); P.gfxInit = true; }
+    if (!P.gfxInit){ SET.gfx = P.gfxs[P.gi]; applyGfx(); P.dpr[SET.gfx] = renderer.getPixelRatio(); P.ctx = PK.perf.ctx(W, DN, BD, overDist(), farDist()); P.gfxInit = true; }
     ptView(P.views[P.vi]); P.ph = 'settle'; P.t0 = now; ptUi(); return;
   }
   if (P.ph === 'settle'){
@@ -1264,7 +1358,7 @@ async function startPlayer(p){
 function welcome(){
   openModal(`<h2>歡迎，小園長！</h2>
     <p>這是你專屬的小島，每個人的島都長得不一樣。</p>
-    <p class="sm-p">・單指拖曳：旋轉視角<br>・雙指：縮放、移動<br>・右下角「全島總覽」：回到看得到整座島的位置</p>
+    <p class="sm-p">・單指拖曳：旋轉視角<br>・雙指：縮放、移動<br>・右下角「園區總覽」：回到入口區<br>・右下角「地圖」：看整座島，點哪裡就飛到哪裡</p>
     <p class="sm-p">現在是畫面試驗版：可以看看小島的山、火山、河、湖和森林；建築和恐龍之後的版本才會出現。進度會自動存到雲端。</p>
     <div class="row"><button class="btn primary" data-a="ok">開始</button></div>`, c => { c.querySelector('[data-a="ok"]').onclick = closeModal; });
 }
@@ -1363,6 +1457,7 @@ function frame(now){
   requestAnimationFrame(frame);
   if (TOUCHDEV && !frameDue(now)) return;
   const dt = Q_CAPTURE ? 0 : Math.min(0.1, (now - lastT) / 1000); lastT = now;   // 截圖模式：時間不走，風、水、恐龍、直升機都停住
+  if (mapOpen){ fpsN = 0; fpsT = now; return; }   // 地圖開著：不畫 3D、遊戲時間不走
   clockT += dt;
   if (S && SV.ready && !SV.hold && modal.hidden && admP.hidden && !PT){
     S.time += dt * MIN_PER_SEC; S.meta.play = (S.meta.play || 0) + dt;
@@ -1372,7 +1467,7 @@ function frame(now){
   lightSt = SKY.apply(lightMin());
   if (W) W.tick(clockT, dt, lightSt.night);
   if (PT) ptTick(now, dt);
-  camAnimTick(dt); followTick(dt);
+  camAnimTick(dt); followTick(dt); camBackTick(dt);
   updateCamera();
   SKY.follow(camera);
   // 補地形塊和種植物共用每格畫面的時間（先補地形，剩下的給植物，植物至少留 1.2 毫秒）
@@ -1405,7 +1500,7 @@ function capTick(){
 }
 // 固定鏡頭用：直接設定鏡頭（看的中心點馬上貼地，不用等慢慢跟上）；準備好旗標重新等
 function capView(v){
-  stopFollow(); cam.anim = null; cam.hold = false;
+  stopFollow(); cam.anim = null; cam.back = null; cam.chk = 0; cam.hold = false;
   Object.assign(cam, { tx: v.tx, tz: v.tz, dist: v.dist, yaw: v.yaw, pitch: v.pitch, lift: v.lift || 0 });
   clampCam(); cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)) + cam.lift;
   updateCamera(); shDirty = true; capN = 0; window.__captureReady = false;
@@ -1431,10 +1526,10 @@ $id('fps').hidden = !SET.fps;
 // 登入前先放一座展示用的島當背景（不存檔）；這台記得玩家的話直接讀他的島，不用多蓋一座
 S = newPark(); S.seed = Q_SEED || 20261107; S.time = 600;
 if (Q_CAPTURE){ VIEW.lock = true; VIEW.min = Q_MIN; }
-{ const rem = Q_NOLOGIN ? null : readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); overview(true); if (!Q_NOLOGIN) showLogin(); } updateHud(); }
+{ const rem = Q_NOLOGIN ? null : readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); parkView(true); if (!Q_NOLOGIN) showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { buildIsland, capView, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, overview };
+window.__park = { buildIsland, capView, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, parkView, camRange, groundAt, openMap, closeMap, get mapOpen(){ return mapOpen; } };
 })();
 </script>
 </body>

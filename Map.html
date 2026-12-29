@@ -1,0 +1,107 @@
+<script>
+/* 小園長 3D — 全島地圖（☰ 右下角「地圖」）
+   平面俯瞰圖：用地形的 10 公尺格資料畫到一張 canvas，同一座島只畫一次；標記（入口區、遊客中心、停機坪、目前鏡頭）每次打開重畫。
+   不另外渲染 3D、不載入素材。開關與「點了飛過去」在 Game.html。 */
+(() => {
+'use strict';
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const STEP = 10;   // 公尺／點
+const WATER = { deep: [47, 111, 134], shore: [120, 176, 176], fresh: [74, 140, 168] };   // 深海（＝全螢幕底色 #2F6F86）、淺海、河與湖
+const FONT = '-apple-system,"PingFang TC","Noto Sans TC",sans-serif';
+let base = null;    // { W, cv, n, half, land }：畫好的底圖
+let view = null;    // 這次打開的版面：{ x0, y0, k, labels }（畫面點 ↔ 世界公尺）
+// 之後《分區開放》用：設成 (g, toXY, k) => {…}，在底圖上、標記下畫「未開放」遮罩；目前沒有
+const layer = { mask: null };
+
+function build(W){
+  const half = Math.min(W.HALF - STEP, Math.ceil(W.R * 1.04 / STEP) * STEP), n = half * 2 / STEP + 1, m = n + 2;
+  const H = new Float32Array(m * m);   // 多一圈，算明暗用
+  for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) H[j * m + i] = W.F(-half + (i - 1) * STEP, -half + (j - 1) * STEP);
+  const cv = document.createElement('canvas'); cv.width = cv.height = n;
+  const g = cv.getContext('2d'), im = g.createImageData(n, n), d = im.data, land = new Uint8Array(n * n), c = new THREE.Color();
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++){
+    const x = -half + i * STEP, z = -half + j * STEP, q = (j + 1) * m + i + 1, h = H[q], o = (j * n + i) * 4, w = W.waterAt(x, z).t;
+    let r, gg, b;
+    if (w === 3 || (h < 0 && !w)){   // 海：越深越接近底色
+      const k = clamp(-h / 7, 0, 1), A = WATER.shore, B = WATER.deep;
+      r = A[0] + (B[0] - A[0]) * k; gg = A[1] + (B[1] - A[1]) * k; b = A[2] + (B[2] - A[2]) * k;
+    } else {
+      land[j * n + i] = 1;
+      if (w === 1 || w === 2) [r, gg, b] = WATER.fresh;
+      else {
+        const hex = c.copy(W.mapCol(x, z, h, j * n + i)).getHex(THREE.SRGBColorSpace);
+        // 高低明暗：光從左上來，朝光的坡亮、背光的坡暗
+        const s = clamp(1.06 + ((H[q + 1] - H[q - 1]) + (H[q + m] - H[q - m])) / (STEP * 4) * 0.75, 0.55, 1.4);
+        r = (hex >> 16) * s; gg = (hex >> 8 & 255) * s; b = (hex & 255) * s;
+      }
+    }
+    d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
+  }
+  g.putImageData(im, 0, 0);
+  // 河：上游很窄，10 公尺一格會斷斷續續，沿河道補一條線
+  const P = v => (v + half) / STEP + 0.5;
+  g.strokeStyle = `rgb(${WATER.fresh})`; g.lineCap = g.lineJoin = 'round';
+  for (const pts of W.feat.rivers) for (let s = 0; s < pts.length - 1; s++){
+    const a = pts[s], e = pts[s + 1];
+    g.lineWidth = Math.max(1.3, a.w * 2 / STEP); g.beginPath(); g.moveTo(P(a.x), P(a.z)); g.lineTo(P(e.x), P(e.z)); g.stroke();
+  }
+  // 外緣淡進全螢幕底色，看不出方形的邊
+  g.globalCompositeOperation = 'destination-in';
+  for (const [x1, y1] of [[n, 0], [0, n]]){
+    const f = g.createLinearGradient(0, 0, x1, y1); f.addColorStop(0, 'rgba(0,0,0,0)'); f.addColorStop(0.03, '#000'); f.addColorStop(0.97, '#000'); f.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = f; g.fillRect(0, 0, n, n);
+  }
+  return { W, cv, n, half, land };
+}
+
+function draw(cv, W, BD, camera, vw, vh){
+  if (!base || base.W !== W) base = build(W);
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr);
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const wide = vw > vh, top = wide ? 8 : 60, bot = 44, size = Math.min(vw, vh - top - bot);
+  const x0 = (vw - size) / 2, y0 = top + (vh - top - bot - size) / 2, k = size / (base.half * 2);
+  const toXY = (x, z) => [x0 + (x + base.half) * k, y0 + (z + base.half) * k];
+  g.imageSmoothingQuality = 'high'; g.drawImage(base.cv, x0, y0, size, size);
+  if (layer.mask) layer.mask(g, toXY, k);
+  // 目前鏡頭：扇形＝看的方向，箭頭＝鏡頭位置（在圖外就貼著圖邊）
+  const d = camera.getWorldDirection(new THREE.Vector3()), a = Math.atan2(d.z, d.x);
+  let [cx, cy] = toXY(camera.position.x, camera.position.z);
+  cx = clamp(cx, x0 + 14, x0 + size - 14); cy = clamp(cy, y0 + 14, y0 + size - 14);
+  const fan = g.createRadialGradient(cx, cy, 0, cx, cy, 70); fan.addColorStop(0, 'rgba(255,255,255,.65)'); fan.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = fan; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, 70, a - 0.4, a + 0.4); g.closePath(); g.fill();
+  // 三個地點靠得很近（全島圖上只差幾點），所以小圓點標位置、名字拉到島外的空白處（不可蓋在島上，會點不到底下的地方）
+  const L = [['入口區', 'entry', '#D5A33D'], ['遊客中心', 'vc', '#E3E1D4'], ['停機坪', 'pad', '#7FD6A0']].map(([t, key, col]) => { const f = BD.focus(key), p = toXY(f.x, f.z); return { t, col, x: f.x, z: f.z, px: p[0], py: p[1] }; });
+  g.font = `600 13px ${FONT}`; g.textBaseline = 'middle';
+  const lw = 88, lh = 44, side = (vw - size) / 2 >= lw + 16;   // 橫式：排在圖右邊一直排；直式：排在圖下面一橫排
+  L.sort((p, q) => side ? p.py - q.py : p.px - q.px);
+  L.forEach((p, i) => {
+    if (side){ p.lx = x0 + size + 10; p.ly = y0 + size / 2 + (i - 1) * lh; }
+    else { p.lx = vw / 2 - lw * 1.5 - 8 + i * (lw + 8); p.ly = Math.min(y0 + size + 24, vh - bot - 16); }
+    g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1; g.beginPath(); g.moveTo(p.px, p.py); g.lineTo(side ? p.lx : p.lx + lw / 2, side ? p.ly : p.ly - 13); g.stroke();
+  });
+  L.forEach(p => {
+    g.fillStyle = 'rgba(24,60,45,.88)'; g.beginPath(); if (g.roundRect) g.roundRect(p.lx, p.ly - 13, lw, 26, 13); else g.rect(p.lx, p.ly - 13, lw, 26); g.fill();
+    g.fillStyle = p.col; g.beginPath(); g.arc(p.lx + 13, p.ly, 4, 0, 7); g.fill();
+    g.fillStyle = '#fff'; g.fillText(p.t, p.lx + 23, p.ly + 0.5);
+    g.fillStyle = p.col; g.strokeStyle = '#183C2D'; g.lineWidth = 1.2; g.beginPath(); g.arc(p.px, p.py, 3.4, 0, 7); g.fill(); g.stroke();
+  });
+  g.save(); g.translate(cx, cy); g.rotate(a);
+  g.beginPath(); g.moveTo(12, 0); g.lineTo(-8, 8); g.lineTo(-4, 0); g.lineTo(-8, -8); g.closePath();
+  g.fillStyle = '#fff'; g.strokeStyle = '#183C2D'; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke(); g.fill(); g.restore();
+  view = { x0, y0, k, L, lw, lh };
+}
+// 畫面上點的位置 → 世界座標；點到名字＝那個地點；點到海（或圖外）＝最近的陸地
+function pick(W, px, py){
+  if (!base || base.W !== W || !view) return null;
+  for (const p of view.L) if (px >= p.lx - 4 && px <= p.lx + view.lw + 4 && Math.abs(py - p.ly) <= view.lh / 2) return { x: p.x, z: p.z };
+  const x = (px - view.x0) / view.k - base.half, z = (py - view.y0) / view.k - base.half, { n, half, land } = base;
+  const ix = Math.round((x + half) / STEP), iz = Math.round((z + half) / STEP);
+  if (ix >= 0 && iz >= 0 && ix < n && iz < n && land[iz * n + ix]) return { x, z };
+  let bd = Infinity, b = null;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (land[j * n + i]){ const e = (i - ix) * (i - ix) + (j - iz) * (j - iz); if (e < bd){ bd = e; b = [i, j]; } }
+  return b && { x: -half + b[0] * STEP, z: -half + b[1] * STEP };
+}
+PK.map = { draw, pick, layer, ready: W => !!base && base.W === W, toScreen: (x, z) => [view.x0 + (x + base.half) * view.k, view.y0 + (z + base.half) * view.k] };
+})();
+</script>
