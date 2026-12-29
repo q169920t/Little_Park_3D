@@ -63,7 +63,7 @@ for (const gfx of ['hi', 'eco']){
   await pg.goto(url + (quick ? '&capture=1' : ''));
   await pg.waitForFunction(() => window.__park && window.__park.W, null, { timeout: 120000 });
   out[gfx] = { views: {} };
-  out[gfx].open = await pg.evaluate(() => { const W = window.__park.W; return { readyMs: W.stats.readyAt, buildMs: Math.round(W.stats.build), tiles: W.stats.built, groundMs: W.stats.groundMs, groundBytes: W.stats.groundBytes, firstTreesMs: window.__park.PL.stats.firstTreesMs }; });
+  out[gfx].open = await pg.evaluate(() => { const W = window.__park.W; return { readyMs: W.stats.readyAt, buildMs: Math.round(W.stats.build), tiles: W.one ? W.stats.tiles : W.stats.built, groundMs: W.stats.groundMs, groundBytes: W.stats.groundBytes, firstTreesMs: window.__park.PL.stats.firstTreesMs }; });
   const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && !(P.DN && !P.DN.ready) && i > 3) break; } return P.W.pending(); });
   for (const [name] of VIEWS){
     const has = await pg.evaluate(({ name, quick }) => {
