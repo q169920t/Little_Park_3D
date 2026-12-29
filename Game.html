@@ -155,18 +155,17 @@ let lightSt = SKY.apply(720);
    鏡頭不會鑽進地形；看的中心點高度跟著地面。 */
 const cam = { tx: 0, tz: 0, ty: 0, dist: 420, yaw: 0.7, pitch: 0.7, anim: null, lift: 0, hold: false, chk: 0, back: null, foc: null };   // lift：看的中心點比地面高多少（跟隨恐龍、看建築時用）；hold：lift 先留著，碰一下畫面才慢慢放掉
 const PITCH_MIN = Q_LOOK ? -0.3 : 0.22, PITCH_MAX = 1.42;
-/* 縮放上下限：數字在 PK.budget.cam，用「畫面短邊看得到幾公尺」換算成距離，所以直式、橫式、iPad 看到的寬度一樣。
+/* 縮放上下限：數字在 PK.budget.cam，直接用鏡頭距離（公尺），各種螢幕都一樣；只有跟隨恐龍時的最近用「畫面短邊看得到幾公尺」換算。
    DIST_MIN／DIST_MAX 是不受限制時（截圖模式、?dino=look、效能測試、☰「鏡頭限制：關」）的範圍；驗收工具直接改 cam 的數字，也不會被拉回來（只有手勢、滾輪、轉向、取消跟隨之後才檢查 cam.chk）。 */
 const DIST_MIN = Q_LOOK ? 0.6 : 10, DIST_MAX = 16000, BC = PK.budget.cam;
 let camLimit = true;   // ☰「鏡頭限制（測試）」；不記住，重新整理就回到開
 const limited = () => camLimit && !Q_CAPTURE && !Q_LOOK && !PT;
-const camMaxSpan = () => BC.farSpan;   // 最遠看到多寬（公尺）：之後由任務章節決定
 const spanK = () => 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(1, vw / Math.max(1, vh));   // 距離 × 這個數＝畫面短邊看到幾公尺
-const farDist = () => Math.min(BC.farDist, camMaxSpan() / spanK());
+const farDist = () => BC.far;   // 最遠距離（公尺）：之後由任務章節決定
 function camRange(fol){
   if (!limited()) return { lo: DIST_MIN, hi: DIST_MAX };
-  const n = fol ? BC.follow : BC.near, hi = farDist();
-  return { lo: Math.min(hi, Math.max(n.span / spanK(), n.dist)), hi };
+  const hi = farDist();
+  return { lo: Math.min(hi, fol ? Math.max(BC.follow.span / spanK(), BC.follow.dist) : BC.near), hi };
 }
 const inRange = (d, fol) => { const r = camRange(fol); return clamp(d, r.lo, r.hi); };
 const panLim = () => islandR() * 1.1;
