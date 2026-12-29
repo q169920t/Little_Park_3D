@@ -152,7 +152,8 @@ function buildIsland(seed){
   BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV, px: () => renderer.domElement.height }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
   const keepTree = (x, z) => {
     const { area, edge } = BD.site;
-    return (Math.abs(x - area.x) < area.half + 25 && Math.abs(z - area.z) < area.half + 25) || Math.hypot(x - edge.x, z - edge.z) < 75;
+    const span = area.half + MAP_B.dinoTreePadding;
+    return (Math.abs(x - area.x) < span && Math.abs(z - area.z) < span) || Math.hypot(x - edge.x, z - edge.z) < MAP_B.dinoTreeRadius;
   };
   PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside, excludeBig: BD.bigExclude, keepTree }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻

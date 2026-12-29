@@ -530,8 +530,8 @@ function build(W, opt){
   }
   for (const K of kinds){
     if (K.one){
-      K.draw = oneMeshes(K, false, 128);
-      if (K.shadow) K.drawShadow = oneMeshes(K, true, 128);
+      K.draw = oneMeshes(K, false, MB.firstInstances);
+      if (K.shadow) K.drawShadow = oneMeshes(K, true, MB.firstInstances);
       K.radius = Math.max(...K.one.map(p => p.radius));
       continue;
     }

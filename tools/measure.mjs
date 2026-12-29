@@ -50,13 +50,23 @@ for (const gfx of ['hi', 'eco']){
   pg.on('pageerror', e => console.error('頁面錯誤：', e.message));
   pg.on('console', m => { if (m.type() === 'error' || (m.type() === 'warning' && /面數超標|THREE|地形|植物/.test(m.text()))) console.error('主控台：', m.text().slice(0, 300)); });
   await pg.addInitScript(g => localStorage.setItem('little-park-settings', JSON.stringify({ gfx: g, fps: false })), gfx);
-  await pg.goto(url);
+  if (quick) await pg.addInitScript(() => {
+    const frames = new Map();
+    let id = 0;
+    window.requestAnimationFrame = f => { frames.set(++id, f); return id; };
+    window.cancelAnimationFrame = h => frames.delete(h);
+    window.measureFrame = () => {
+      const run = [...frames.values()]; frames.clear();
+      for (const f of run) f(performance.now());
+    };
+  });
+  await pg.goto(url + (quick ? '&capture=1' : ''));
   await pg.waitForFunction(() => window.__park && window.__park.W, null, { timeout: 120000 });
   out[gfx] = { views: {} };
   out[gfx].open = await pg.evaluate(() => { const W = window.__park.W; return { readyMs: W.stats.readyAt, buildMs: Math.round(W.stats.build), tiles: W.stats.built, groundMs: W.stats.groundMs, groundBytes: W.stats.groundBytes, firstTreesMs: window.__park.PL.stats.firstTreesMs }; });
   const settle = () => pg.evaluate(async () => { const P = window.__park; for (let i = 0; i < 400; i++){ await new Promise(r => requestAnimationFrame(() => setTimeout(r, 20))); if (!P.W.pending() && !(P.PL && P.PL.pending()) && !(P.DN && !P.DN.ready) && i > 3) break; } return P.W.pending(); });
   for (const [name] of VIEWS){
-    const has = await pg.evaluate(name => {
+    const has = await pg.evaluate(({ name, quick }) => {
       const P = window.__park, cam = P.cam, PK = window.PK;
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, P.camera.aspect);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
@@ -66,11 +76,25 @@ for (const gfx of ['hi', 'eco']){
       const to = v.to(PK.perf.ctx(P.W, P.DN, P.BD, over, far));
       if (to.min !== undefined){ P.VIEW.lock = true; P.VIEW.min = to.min; delete to.min; } else P.VIEW.lock = false;   // 入口區的角度固定畫面時間，直升機才一定在畫面裡
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));
+      if (quick && P.capView){
+        const overview = name === '全島總覽' || name === '高空俯瞰';
+        P.capView({ ...cam, overview });
+        if (P.W.one){
+          const far = P.scene.fog.far;
+          P.PL.prime(P.camera, far);
+          P.PL.update(P.camera, far, 1e9);
+        } else {
+          P.W.prime(P.camera);
+          for (let i = 0; i < 4; i++) P.PL.update(P.camera, 1e9);
+        }
+        for (let n = 0; n < 40 && !P.DN.ready; n++) P.DN.update(P.camera, 0, 0, 50);
+        window.measureFrame(); window.measureFrame();
+      }
       return true;
-    }, name);
+    }, { name, quick });
     if (!has) continue;
-    const left = await settle();
-    const r = await pg.evaluate(() => { const P = window.__park; return window.PK.perf.measure(P.renderer, P.scene, P.camera, P.renderer.getPixelRatio() > 1.2 ? 'hi' : 'eco'); });
+    const left = quick ? await pg.evaluate(() => window.__park.W.pending() + window.__park.PL.pending()) : await settle();
+    const r = await pg.evaluate(g => { const P = window.__park; const r = window.PK.perf.measure(P.renderer, P.scene, P.camera, g); r.visible = P.PL.stats.visible; return r; }, gfx);
     r.pending = left;
     out[gfx].views[name] = r;
     if (arg('--shots')) { fs.mkdirSync(arg('--shots'), { recursive: true }); await pg.addStyleTag({ content: '#modal{display:none!important}' }); await pg.screenshot({ path: path.join(arg('--shots'), `${gfx}-${name}${mapSuffix()}.png`) }); }
