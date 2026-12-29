@@ -82,6 +82,13 @@ PK.budget = {
     shadowDist: 380,             // 鏡頭距離超過這個就關掉影子
     canopy: 8                    // 遠處（10 公尺一格以上的粗層）森林的樹冠起伏高度（公尺），做進地形網格，不增加繪製次數
   },
+  // 地圖單一細節 A 批。植物原本的抽樣格距仍由 terrain.cell0 決定。
+  map: {
+    cells: [5, 4], tile: 160, batch: 640, colorCell: 5,
+    fogNear: 120, fogMin: 900, fogMax: 1280, overviewFar: 80000, fogScale: 3.2, fogNearScale: 0.9,
+    treeFaces: 50, rockFaces: 24, ecoTrees: 0.6, firstInstances: 128, dinoTreePadding: 25, dinoTreeRadius: 75, sliceMs: 2, captureSliceMs: 30, loadSliceMs: 24, startupPan: 240, startupAspect: 896 / 414, jumpLoadDistance: 320, prefetch: 160, plantY: [-30, 340],
+    treeShadow: { hi: 60, eco: 42 }, rockShadow: { hi: 55, eco: 38 }
+  },
   // 恐龍（第 1 階段 1-A）：離鏡頭多遠換哪一級細節（近／中，更遠是遠級），超過 far 就不畫（行為降頻照跑）；影子只給近級
   dino: {
     lod: { hi: { near: 60, mid: 160 }, eco: { near: 40, mid: 110 } },
@@ -150,7 +157,11 @@ function waterMat(color, opacity, amp, o){
   return m;
 }
 
-function build(seed){
+function build(seed, opt = {}){
+  const MB = PK.budget.map, one = opt.map === 'one';
+  const GROUND = one && MB.cells.includes(opt.cell) ? opt.cell : one ? MB.cells[0] : CELL;
+  const GN = WS / GROUND, GW = GN + 1;
+  let heights = null;
   const tStart = performance.now();
   const R = rng(seed ^ 0x15A7D), nA = noise2(seed ^ 0x9E37), nB = noise2(seed ^ 0x51ED), nC = noise2(seed ^ 0x2C1B), nD = noise2(seed ^ 0x7F4A), nE = noise2(seed ^ 0x3C6E), nF = noise2(seed ^ 0x6A3B);
   // 景觀改造第 1 步：地標每一類自己一條亂數流（由 seed 和名字算出）。改其中一類（例如河）不會連帶改變山、火山、台地的位置。
@@ -600,11 +611,10 @@ function build(seed){
   }
 
   /* ---------- 6. 對外的查詢（和第 0 階段一樣的名字） ---------- */
-  const N0 = WS / CELL;
-  function hAt(x, z){
-    const gx = clamp((x + HALF) / CELL, 0, N0 - 0.0001), gz = clamp((z + HALF) / CELL, 0, N0 - 0.0001);
-    const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j;
-    const h00 = F(-HALF + i * CELL, -HALF + j * CELL), h10 = F(-HALF + (i + 1) * CELL, -HALF + j * CELL), h01 = F(-HALF + i * CELL, -HALF + (j + 1) * CELL), h11 = F(-HALF + (i + 1) * CELL, -HALF + (j + 1) * CELL);
+  function triangleHeight(x, z, cell, count, point, limit = count){
+    const gx = clamp((x + HALF) / cell, 0, limit), gz = clamp((z + HALF) / cell, 0, limit);
+    const i = Math.min(count - 1, Math.floor(gx)), j = Math.min(count - 1, Math.floor(gz)), fx = gx - i, fz = gz - j;
+    const h00 = point(i, j), h10 = point(i + 1, j), h01 = point(i, j + 1), h11 = point(i + 1, j + 1);
     if ((i + j) & 1){
       if (fx + fz < 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
       return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
@@ -612,6 +622,10 @@ function build(seed){
     if (fz > fx) return h00 + (h11 - h01) * fx + (h01 - h00) * fz;
     return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
   }
+  const oldPoint = (i, j) => F(-HALF + i * CELL, -HALF + j * CELL);
+  const oldHeight = (x, z) => triangleHeight(x, z, CELL, WS / CELL, oldPoint, WS / CELL - 0.0001);
+  const groundPoint = (i, j) => heights ? heights[j * GW + i] : Math.fround(F(-HALF + i * GROUND, -HALF + j * GROUND));
+  const hAt = one ? (x, z) => triangleHeight(x, z, GROUND, GN, groundPoint) : oldHeight;
   function waterAt(x, z){ wInfo(x, z, F(x, z)); return { t: _wt, lv: _wl }; }
   function surfAt(x, z){ const h = hAt(x, z); wInfo(x, z, h); return Math.max(h, _wt ? _wl : 0); }
   function slope(x, z){ const g = 2.5, h = hAt(x, z); return Math.max(Math.abs(h - hAt(x - g, z)), Math.abs(h - hAt(x + g, z)), Math.abs(h - hAt(x, z - g)), Math.abs(h - hAt(x, z + g))) / g; }
@@ -637,13 +651,13 @@ function build(seed){
   const CLAYART = PK.art === 'clay';   // 黏土畫面：最細兩層（2.5／5 公尺格）用黏土地面材質，粗層只調飽和度
   const terrMat = CLAYART ? PK.clay.mat({ flat: true, sat: TB_CLAY.sat.ground, rough: 0.75, print: 1.4, amp: 0.12, pr: 0.15, side: THREE.DoubleSide })
     : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
-  const terrMatS = CLAYART ? PK.clay.mat({ flat: false, fine: false, sat: TB_CLAY.sat.far, rough: 0.9, side: THREE.DoubleSide, patch: sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); } })
+  const terrMatS = one ? null : CLAYART ? PK.clay.mat({ flat: false, fine: false, sat: TB_CLAY.sat.far, rough: 0.9, side: THREE.DoubleSide, patch: sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); } })
     : new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });   // 遠處（第 2 層以上）用平滑明暗，不像近處一片片刻面
-  if (!CLAYART) terrMatS.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); };   // 裙邊的背面不要翻轉法線（否則變黑）
+  if (terrMatS && !CLAYART) terrMatS.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')); };   // 裙邊的背面不要翻轉法線（否則變黑）
   const TRI = NT * NT * 2 + 4 * NT * 2, VPT = TRI * 3, FPT = VPT * 3;   // 一塊的三角形數（含 4 邊的裙邊）、頂點數、浮點數
   const SLOTS = TB.slots;
   const levels = [];
-  for (let k = 0; k < NLV; k++){
+  for (let k = 0; !one && k < NLV; k++){
     const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3), cl = new THREE.BufferAttribute(new Float32Array(SLOTS * FPT), 3);
     pos.setUsage(THREE.DynamicDrawUsage); cl.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', pos); geo.setAttribute('color', cl); geo.setDrawRange(0, 0);
@@ -742,6 +756,142 @@ function build(seed){
   let frame = 0, ring = TB.ring.hi, sliceMs = TB.sliceMs.hi, splitSet = new Set(), need = [], cur = null, shown = new Set(), eco = false;
   const stats = { build: statsBuild, maxSlice: 0, maxStep: 0, stepInfo: '', tiles: 0, built: 0, hist: [] };
   let camX = 0, camY = 0, camZ = 0, pendingN = 0, stepEst = 0;
+  const batches = [], fogAxis = new THREE.Vector3();
+  let oneShadow = true;
+
+  let faceColors = null;
+  if (one){
+    const compile = terrMat.onBeforeCompile, cache = terrMat.customProgramCacheKey.bind(terrMat);
+    terrMat.vertexColors = false;
+    terrMat.customProgramCacheKey = () => cache() + '|ground-faces';
+    terrMat.onBeforeCompile = (sh, renderer) => {
+      compile(sh, renderer);
+      sh.uniforms.uFaceColors = { value: faceColors };
+      sh.uniforms.uFaceGrid = { value: new THREE.Vector3(HALF, GROUND, GN) };
+      sh.vertexShader = 'varying vec2 vFaceXZ;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vFaceXZ = position.xz;');
+      sh.fragmentShader = 'uniform sampler2D uFaceColors;\nuniform vec3 uFaceGrid;\nvarying vec2 vFaceXZ;\n'
+        + sh.fragmentShader.replace('#include <color_fragment>', `
+          vec2 g = clamp((vFaceXZ + uFaceGrid.x) / uFaceGrid.y, vec2(0.0), vec2(uFaceGrid.z - 0.0001));
+          vec2 cell = floor(g), f = fract(g);
+          float otherSide = mod(cell.x + cell.y, 2.0) > 0.5 ? step(1.0, f.x + f.y) : step(f.y, f.x);
+          vec2 faceUV = (vec2(2.0 * cell.x + otherSide, cell.y) + 0.5) / vec2(2.0 * uFaceGrid.z, uFaceGrid.z);
+          diffuseColor.rgb *= texture2D(uFaceColors, faceUV).rgb;`);
+    };
+  }
+
+  function buildGround(){
+    const start = performance.now();
+    heights = new Float32Array(GW * GW);
+    for (let j = 0; j < GW; j++){
+      const z = -HALF + j * GROUND;
+      for (let i = 0; i < GW; i++) heights[j * GW + i] = F(-HALF + i * GROUND, z);
+    }
+    stats.heightMs = performance.now() - start;
+    const step = MB.batch / GROUND, tile = MB.tile / GROUND, width = step + 1;
+    // 用全島格座標決定底色、凹暗凸亮、每面的明暗，跨批次也用同一張色表。
+    const pixels = new Uint8Array(GN * GN * 8), tint = new THREE.Color();
+    for (let j = 0; j < GN; j++) for (let i = 0; i < GN; i++){
+      const a = groundPoint(i, j), b = groundPoint(i + 1, j), c = groundPoint(i, j + 1), d = groundPoint(i + 1, j + 1);
+      const h = (a + b + c + d) * 0.25;
+      const slope = (Math.max(a, b, c, d) - Math.min(a, b, c, d)) / GROUND;
+      let around = 0, count = 0;
+      for (let dz = -1; dz <= 2; dz++) for (let dx = -1; dx <= 2; dx++){
+        if (dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1) continue;
+        const u = i + dx, v = j + dz;
+        if (u < 0 || u > GN || v < 0 || v > GN) continue;
+        around += groundPoint(u, v); count++;
+      }
+      const bend = (around / count - h) / GROUND;
+      const shade = bend > 0 ? 1 - Math.min(0.26, bend * 0.4) : 1 + Math.min(0.05, -bend * 0.1);
+      const base = cellCol(-HALF + (i + 0.5) * GROUND, -HALF + (j + 0.5) * GROUND, h, slope, MB.colorCell, j * 4096 + i);
+      for (let side = 0; side < 2; side++){
+        tint.copy(base).multiplyScalar(shade * (0.92 + hash(i, j, 11 + side) * 0.16)).convertLinearToSRGB();
+        const k = (j * GN + i) * 8 + side * 4;
+        pixels[k] = Math.round(clamp(tint.r, 0, 1) * 255);
+        pixels[k + 1] = Math.round(clamp(tint.g, 0, 1) * 255);
+        pixels[k + 2] = Math.round(clamp(tint.b, 0, 1) * 255);
+        pixels[k + 3] = 255;
+      }
+    }
+    faceColors = new THREE.DataTexture(pixels, GN * 2, GN, THREE.RGBAFormat);
+    faceColors.colorSpace = THREE.SRGBColorSpace;
+    faceColors.needsUpdate = true;
+    for (let j = 0; j < GN; j += step) for (let i = 0; i < GN; i += step){
+      const pos = new Float32Array(width * width * 3);
+      for (let v = 0; v < width; v++) for (let u = 0; u < width; u++){
+        const x = -HALF + (i + u) * GROUND, z = -HALF + (j + v) * GROUND;
+        const h = groundPoint(i + u, j + v), k = (v * width + u) * 3;
+        pos[k] = x; pos[k + 1] = h; pos[k + 2] = z;
+      }
+      const parts = [];
+      for (let v = 0; v < step; v += tile) for (let u = 0; u < step; u += tile){
+        let lo = Infinity, hi = -Infinity;
+        for (let z = v; z <= v + tile; z++) for (let x = u; x <= u + tile; x++){
+          const h = pos[(z * width + x) * 3 + 1];
+          lo = Math.min(lo, h); hi = Math.max(hi, h);
+        }
+        const x = -HALF + (i + u) * GROUND, z = -HALF + (j + v) * GROUND;
+        const box = new THREE.Box3(new THREE.Vector3(x, lo, z), new THREE.Vector3(x + MB.tile, hi, z + MB.tile));
+        parts.push({ u, v, box });
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      const index = new THREE.BufferAttribute(new Uint16Array(step * step * 6), 1).setUsage(THREE.DynamicDrawUsage);
+      geo.setIndex(index); geo.setDrawRange(0, 0);
+      const mesh = new THREE.Mesh(geo, terrMat);
+      mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.visible = false;
+      mesh.name = '單一地表'; mesh.userData.mapPart = 'ground'; group.add(mesh);
+      batches.push({ mesh, geo, index, parts, mask: 0, i, j });
+    }
+    stats.tiles = batches.length * (MB.batch / MB.tile) ** 2;
+    stats.groundMs = performance.now() - start;
+    stats.groundBytes = heights.byteLength + pixels.byteLength + batches.reduce((n, b) => n + b.index.array.byteLength
+      + b.geo.attributes.position.array.byteLength, 0);
+  }
+
+  function updateGround(camera, far = MB.fogMax, shadowCenter){
+    camX = camera.position.x; camY = camera.position.y; camZ = camera.position.z;
+    camera.updateMatrixWorld();
+    _pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(_pm); camera.getWorldDirection(fogAxis);
+    const step = MB.batch / GROUND, tile = MB.tile / GROUND, width = step + 1;
+    let changed = false;
+    for (const batch of batches){
+      let mask = 0, cast = false;
+      for (let n = 0; n < batch.parts.length; n++){
+        const { box } = batch.parts[n], { min, max } = box;
+        const d = ((fogAxis.x > 0 ? min.x : max.x) - camX) * fogAxis.x
+          + ((fogAxis.y > 0 ? min.y : max.y) - camY) * fogAxis.y
+          + ((fogAxis.z > 0 ? min.z : max.z) - camZ) * fogAxis.z;
+        if (d > far || !frustum.intersectsBox(box)) continue;
+        mask |= 1 << n;
+        if (oneShadow && shadowCenter && box.distanceToPoint(shadowCenter) < MB.tile) cast = true;
+      }
+      if (batch.mesh.castShadow !== cast){ batch.mesh.castShadow = cast; changed = true; }
+      if (batch.mask === mask) continue;
+      batch.mask = mask; changed = true;
+      batch.mesh.visible = mask !== 0;
+      if (!mask) continue;
+      const out = batch.index.array;
+      let k = 0;
+      for (let n = 0; n < batch.parts.length; n++){
+        if (!(mask & (1 << n))) continue;
+        const { u, v } = batch.parts[n];
+        for (let z = v; z < v + tile; z++) for (let x = u; x < u + tile; x++){
+          const a = z * width + x, b = a + 1, c = a + width, d = c + 1;
+          if ((batch.i + x + batch.j + z) & 1){
+            out[k++] = a; out[k++] = c; out[k++] = b; out[k++] = b; out[k++] = c; out[k++] = d;
+          } else {
+            out[k++] = a; out[k++] = c; out[k++] = d; out[k++] = a; out[k++] = d; out[k++] = b;
+          }
+        }
+      }
+      batch.index.updateRange.offset = 0; batch.index.updateRange.count = k;
+      batch.index.needsUpdate = true; batch.geo.setDrawRange(0, k);
+    }
+    return changed;
+  }
+
   function boxDist(t){
     const h = t.S / 2, cx = t.x0 + h, cz = t.z0 + h;
     const dx = Math.max(Math.abs(camX - cx) - h, 0), dz = Math.max(Math.abs(camZ - cz) - h, 0), dy = camY > t.ymax ? camY - t.ymax : camY < t.ymin ? t.ymin - camY : 0;
@@ -841,12 +991,13 @@ function build(seed){
     return changed;
   }
   // 一開始：把第一個畫面需要的塊全部算好（還沒開始遊戲，不用分次）
-  function prime(camera){
+  function prime(camera, far, shadowCenter){
+    if (one){ if (!heights) buildGround(); updateGround(camera, far, shadowCenter); return; }
     for (let n = 0; n < 8; n++){ update(camera, 1e9); if (!pendingN && !cur) break; }
     update(camera, 0); stats.maxSlice = 0; stats.maxStep = 0; stats.hist.length = 0;
   }
   function setEco(e){ eco = !!e; ring = TB.ring[eco ? 'eco' : 'hi']; sliceMs = TB.sliceMs[eco ? 'eco' : 'hi']; splitSet.clear(); }
-  function setShadow(on){ if (levels[0].mesh.castShadow !== on){ levels[0].mesh.castShadow = on; return true; } return false; }
+  function setShadow(on){ if (one){ const changed = oneShadow !== on; oneShadow = on; return changed; } if (levels[0].mesh.castShadow !== on){ levels[0].mesh.castShadow = on; return true; } return false; }
 
   /* ---------- 8. 水：海、河、湖、濕地淺水（整座島只有少數幾個網格） ---------- */
   const seaNear = new THREE.Mesh(new THREE.RingGeometry(0.01, 700, 72, 20).rotateX(-Math.PI / 2), waterMat('#2C6F7B', 0.8, 0.22, { sea: true }));
@@ -919,17 +1070,18 @@ function build(seed){
     smokeMat.emissiveIntensity = 0.32 * (1 - night * 0.85);
   }
   function dispose(){
+    if (faceColors) faceColors.dispose();
     group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   }
   // 全島（含小島）最遠到哪裡：全島總覽用
   let ext = RM * 1.2; for (const s of islets) ext = Math.max(ext, Math.hypot(s.x, s.z) + s.r * 1.3);
   setEco(false);
   return {
-    seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, group, levels, stats, F,
+    seed, R: Math.min(ext, HALF - 200), SIZE: WS, HALF, CELL, GROUND, one, group, levels, stats, F,
     feat: { ridge, V, D, T, S, G, plains, lakes, rivers, crater, lag, islets, RM },
-    hAt, surfAt, waterAt, waterDist, zone, slope, forest, clump, info, pal: PAL,
+    hAt, oldHeight, surfAt, waterAt, waterDist, zone, slope, forest, clump, info, pal: PAL,
     mapCol: (x, z, h, k) => cellCol(x, z, h, 0, 10, k),   // 全島地圖（Map.html）用：這個位置的地表顏色（和遠處地形同一套色票；回傳共用的 Color，要馬上讀）
-    update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
+    update: one ? updateGround : update, prime, setEco, setShadow, pending: () => pendingN + (cur ? 1 : 0), sliceMs: () => sliceMs,
     tick, dispose
   };
 }

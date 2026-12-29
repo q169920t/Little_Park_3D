@@ -6,7 +6,8 @@ import { Worker } from 'worker_threads';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
-import { HERE, arg, readJson } from './lib.mjs';
+import { HERE, arg, mapOptions, mapQuery, readJson } from './lib.mjs';
+const world = mapOptions();
 const checks = readJson('checks.json');
 const count = +arg('--count', 1000), start = +arg('--start', 0), nw = Math.max(1, +arg('--workers', os.cpus().length));
 const URL_ = arg('--url', 'https://q169920t.github.io/Little_Park_3D/test/');
@@ -19,7 +20,7 @@ let seeds = arg('--seeds') ? arg('--seeds').split(',').map(Number) : (() => { co
 const results = []; let next = 0, done = 0, finished = 0; const t0 = Date.now();
 await new Promise(ok => {
   for (let w = 0; w < nw; w++){
-    const wk = new Worker(path.join(HERE, 'check-worker.mjs'), { workerData: { checks } });
+    const wk = new Worker(path.join(HERE, 'check-worker.mjs'), { workerData: { checks, world } });
     const feed = () => { if (next < seeds.length) wk.postMessage(seeds[next++]); else { wk.terminate(); if (++finished === nw) ok(); } };
     wk.on('message', r => { results.push(r); done++; if (done % 10 === 0 || done === seeds.length){ const el = (Date.now() - t0) / 1000; process.stdout.write(`\r  ${done}/${seeds.length}  已 ${Math.round(el / 60)} 分，約剩 ${Math.round(el / done * (seeds.length - done) / 60)} 分   `); } feed(); });
     wk.on('error', e => { console.error('\n工作程式錯誤：', e.message); process.exit(1); });
@@ -56,12 +57,12 @@ const aggChecks = [
 ];
 const summary = { aggChecks, time: new Date().toISOString(), count: results.length, passed, passRate: +(passed / results.length * 100).toFixed(1), checks, failCounts: Object.fromEntries(KINDS.map(k => [k, failBy[k].length])), wallMin: +((Date.now() - t0) / 60000).toFixed(1),
   stats: { ...agg, treeH: { n: agg.treeH.length, p10: q(agg.treeH, 0.1), p50: q(agg.treeH, 0.5), p90: q(agg.treeH, 0.9), max: q(agg.treeH, 1) }, genMs: { p50: q(agg.genMs, 0.5), p95: q(agg.genMs, 0.95), max: q(agg.genMs, 1) }, landKm2: { min: q(agg.landKm2, 0), p50: q(agg.landKm2, 0.5), max: q(agg.landKm2, 1) }, buildableM2: { min: q(agg.buildableM2, 0), p50: q(agg.buildableM2, 0.5), max: q(agg.buildableM2, 1) } } };
-fs.writeFileSync(path.join(outDir, 'check-report.json'), JSON.stringify({ summary, results }, null, 1));
+fs.writeFileSync(path.join(outDir, 'check-report.json'), JSON.stringify({ world, summary, results }, null, 1));
 // ---- HTML ----
 const bars = (vals, labels, color = '#536B79', w = 420, h = 130) => { const mx = Math.max(...vals, 1e-9), bw = w / vals.length;
   return `<svg width="${w}" height="${h + 34}" style="background:#fff;border:1px solid #ccc">${vals.map((v, i) => `<rect x="${i * bw + 2}" y="${h - v / mx * h + 4}" width="${bw - 4}" height="${v / mx * h}" fill="${color}"/><text x="${i * bw + bw / 2}" y="${h + 18}" font-size="10" text-anchor="middle">${labels[i]}</text>`).join('')}</svg>`; };
 const hist = (arr, step, n) => { const b = new Array(n).fill(0); for (const v of arr) b[Math.min(n - 1, Math.floor(v / step))]++; return b; };
-const link = r => `<a href="${URL_}?seed=${r.seed}" target="_blank">${r.seed}</a>`;
+const link = r => `<a href="${URL_}?seed=${r.seed}${mapQuery()}" target="_blank">${r.seed}</a>`;
 const spRows = g => Object.entries(agg.species[g]).sort((a, b) => b[1] - a[1]).map(([k, v], _, A) => { const t = A.reduce((s, x) => s + x[1], 0); return `<tr><td>${k}</td><td>${v}</td><td>${(v / t * 100).toFixed(1)}%</td></tr>`; }).join('');
 const failRows = KINDS.map(k => `<tr><td>${k}</td><td class="${failBy[k].length ? 'red' : 'ok'}">${failBy[k].length}</td><td>${(failBy[k].length / results.length * 100).toFixed(1)}%</td><td class="seeds">${failBy[k].slice(0, 30).map(r => `${link(r)}<small>（${r.fails.find(f => f.k === k).d}）</small>`).join('、')}${failBy[k].length > 30 ? ` …還有 ${failBy[k].length - 30} 座（見 JSON）` : ''}</td></tr>`).join('');
 const html = `<!doctype html><meta charset=utf-8><title>島嶼檢查報告</title><style>

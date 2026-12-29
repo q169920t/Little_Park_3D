@@ -6,10 +6,11 @@ import path from 'path';
 import { HERE, arg, flag, need } from './lib.mjs';
 import { folderStats } from './colorstats.mjs';
 const jpeg = need('jpeg-js');
-const OUT = path.join(HERE, 'output'), BASE = path.join(HERE, 'baseline');
+const OUT = path.join(HERE, 'output'), BASE = path.resolve(arg('--base', path.join(HERE, 'baseline')));
 const latest = arg('--dir') ? path.resolve(arg('--dir')) : (fs.existsSync(OUT) ? fs.readdirSync(OUT).filter(d => fs.existsSync(path.join(OUT, d, 'metrics.json'))).sort().map(d => path.join(OUT, d)).pop() : null);
 if (!latest){ console.error('還沒有輸出。先執行 npm run shots'); process.exit(1); }
 if (flag('--accept')){
+  if (fs.readdirSync(latest).some(f => f.includes('@one'))) throw new Error('新地圖截圖保留在各自的輸出資料夾');
   fs.mkdirSync(BASE, { recursive: true });
   for (const f of fs.readdirSync(BASE)) fs.rmSync(path.join(BASE, f));
   for (const f of fs.readdirSync(latest)) if (/\.(jpg|json)$/.test(f)) fs.copyFileSync(path.join(latest, f), path.join(BASE, f));
