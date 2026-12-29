@@ -26,7 +26,18 @@ for (const seed of seeds){
       await pg.waitForFunction(() => window.__captureReady === true, null, { timeout: 180000, polling: 100 });
       await pg.waitForTimeout(200);
       const file = `${seed}-${v.name}${sfx}.jpg`;
-      await pg.screenshot({ path: path.join(outDir, file), type: 'jpeg', quality: 90 });
+      const output = path.join(outDir, file);
+      if (mapSuffix()){
+        // 截圖模式只顯示遊戲畫面，直接讀 WebGL 畫布，避免軟體繪圖等待瀏覽器合成。
+        const data = await pg.evaluate(() => {
+          const P = window.__park;
+          P.renderer.render(P.scene, P.camera);
+          return P.renderer.domElement.toDataURL('image/jpeg', 0.9).split(',')[1];
+        });
+        fs.writeFileSync(output, Buffer.from(data, 'base64'));
+      } else {
+        await pg.screenshot({ path: output, type: 'jpeg', quality: 90 });
+      }
       if (vn !== 'noon'){ process.stdout.write(`  ${file}\n`); continue; }
       const r = await pg.evaluate(() => { const P = window.__park, m = window.PK.perf.measure(P.renderer, P.scene, P.camera, 'hi'); return { calls: m.total.calls, tri: Math.round(m.total.effTri), plants: P.PL.total, limit: m.limit }; });
       M.views[v.name] = r;
