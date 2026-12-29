@@ -11,7 +11,7 @@ const bad = x => !Number.isFinite(x);
 function checkIsland(seed){
   const res = { seed, fails: [], stats: {} }, fail = (k, d) => { if (!res.fails.some(f => f.k === k)) res.fails.push({ k, d }); };
   const t0 = performance.now();
-  const W = PK.island.build(seed);
+  const W = PK.island.build(seed, workerData.world);
   res.genMs = Math.round(performance.now() - t0);
   if (res.genMs > C.maxGenSec * 1000) fail('生成太慢', `${(res.genMs / 1000).toFixed(1)} 秒`);
   const f = W.feat, H = W.HALF, st = C.sample.terrainStep;

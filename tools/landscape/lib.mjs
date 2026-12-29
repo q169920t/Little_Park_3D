@@ -10,6 +10,19 @@ export const HERE = here;
 export const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 // --art clay：所有工具改拍黏土畫面（預設舊畫面）；輸出檔名會加 @clay
 export const artQ = () => { const a = arg('--art', ''), t = arg('--tex', ''); return (a === 'clay' || a === 'old' ? '&art=' + a : '') + (t === 'off' ? '&tex=off' : ''); };   // --tex off：黏土貼圖不用，改程式雜訊
+export function mapOptions(){
+  const mode = arg('--map', 'old'), cell = Number(arg('--cell', 5));
+  if (!['old', 'one'].includes(mode) || (mode === 'one' && ![4, 5].includes(cell))) throw new Error('請使用 --map old 或 --map one，格距可選 --cell 4 或 --cell 5');
+  return { map: mode, cell };
+}
+export function mapQuery(){
+  const { map, cell } = mapOptions();
+  return map === 'one' ? '&map=one&cell=' + cell : '&map=old';
+}
+export function mapSuffix(){
+  const { map, cell } = mapOptions();
+  return map === 'one' ? (cell === 4 ? '@one@cell4' : '@one') : '';
+}
 export const flag = k => process.argv.includes(k);
 export const readJson = f => JSON.parse(fs.readFileSync(path.join(here, f), 'utf8'));
 const req = (() => { try { return createRequire(path.join(ROOT, 'package.json')); } catch (e) { return null; } })();
@@ -51,7 +64,7 @@ export const RESOLVE = cfg => {
   return cfg.cameras.map(c => {
     const a = A[c.anchor], y = c.yaw;
     const yaw = typeof y === 'number' ? y : y === 'fromCenter' ? Math.atan2(-a.x, -a.z) : y === 'downstream' ? flow : y === 'seaward' ? Math.atan2(a.x, a.z) : y === 'entryFront' ? P.BD.view(0).yaw : 0.7;
-    return { name: c.name, tx: a.x, tz: a.z, dist: c.dist === 'overview' ? over : c.dist, pitch: c.pitch, yaw, lift: c.lift || 0 };
+    return { name: c.name, overview: c.dist === 'overview', tx: a.x, tz: a.z, dist: c.dist === 'overview' ? over : c.dist, pitch: c.pitch, yaw, lift: c.lift || 0 };
   });
 };
 // 開一個已經載好島的分頁（截圖模式）
@@ -62,7 +75,7 @@ export async function openIsland(browser, base, seed, w, h, extra = ''){
   pg.on('pageerror', e => errs.push(e.message));
   await pg.addInitScript(() => localStorage.setItem('little-park-settings', JSON.stringify({ gfx: 'hi', fps: false })));
   const t0 = Date.now();
-  await pg.goto(`${base}?seed=${seed}&capture=1${artQ()}${extra}`);
+  await pg.goto(`${base}?seed=${seed}&capture=1${artQ()}${mapQuery()}${extra}`);
   await pg.waitForFunction(() => window.__park && window.__park.W && window.__park.DN, null, { timeout: 180000 });
   await pg.waitForFunction(() => !window.PK.clay || window.PK.clay.TEX.state !== 'wait', null, { timeout: 60000 });   // 黏土貼圖載完（或確定載不到）再拍
   return { ctx, pg, errs, loadMs: Date.now() - t0 };

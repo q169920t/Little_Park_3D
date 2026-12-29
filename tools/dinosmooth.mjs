@@ -13,6 +13,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { mapQuery } from './landscape/lib.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 
@@ -123,7 +124,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const browser = await chromium.launch({ ...exe, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-sandbox'] });
   const pg = await (await browser.newContext({ viewport: { width: 414, height: 896 } })).newPage();
   pg.on('pageerror', e => console.error('頁面錯誤：', e.message));
-  await pg.goto(`http://127.0.0.1:${server.address().port}/`);
+  await pg.goto(`http://127.0.0.1:${server.address().port}/?seed=20261107${mapQuery()}`);
   await pg.waitForFunction(() => window.__park && window.__park.DN, null, { timeout: 180000 });
   if (arg('--probe')){ console.log(JSON.stringify(await pg.evaluate(fs.readFileSync(arg('--probe'), 'utf8')))); await browser.close(); server.close(); process.exit(0); }
   const r = await runSmooth(pg, +arg('--sec', 240));
