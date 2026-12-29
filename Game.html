@@ -663,7 +663,7 @@ function ptTick(now, dt){
   }
   if (P.ph === 'settle'){
     const left = W.pending() + (PL ? PL.pending() : 0) + (DN.ready ? 0 : 1);
-    if ((left === 0 && now - P.t0 > PT_SETTLE_MIN) || now - P.t0 > PT_SETTLE_MAX){ P.ph = 'run'; P.t0 = now; P.last = 0; P.dts = []; P.tri = 0; P.calls = 0; ptUi(); }
+    if ((left === 0 && now - P.t0 > PT_SETTLE_MIN) || now - P.t0 > PT_SETTLE_MAX){ P.ph = 'run'; P.t0 = now; P.last = 0; P.dts = []; P.tri = 0; P.calls = 0; P.seedPending = W.one && left > 0; ptUi(); }
     return;
   }
   if (P.ph === 'run'){
@@ -671,7 +671,7 @@ function ptTick(now, dt){
     if (now - P.msgAt > 400){ P.msgAt = now; ptUi(); }
     if (now - P.t0 >= ptSec * 1000){
       const d = P.dts.slice().sort((a, b) => b - a), n = d.length, sum = d.reduce((a, b) => a + b, 0), k = Math.max(1, Math.ceil(n * 0.01)), w = d.slice(0, k).reduce((a, b) => a + b, 0) / k;
-      P.res[P.gfxs[P.gi]].push({ name: P.views[P.vi].name, fps: n && sum ? n * 1000 / sum : 0, fps1: w ? 1000 / w : 0, maxMs: n ? d[0] : 0, tri: P.tri, calls: P.calls, n });
+      P.res[P.gfxs[P.gi]].push({ name: P.views[P.vi].name, fps: n && sum ? n * 1000 / sum : 0, fps1: w ? 1000 / w : 0, maxMs: n ? d[0] : 0, tri: P.tri, calls: P.calls, n, pending: P.seedPending });
       P.ph = 'next';
     }
   }
@@ -692,11 +692,11 @@ function ptFinish(aborted){
   const f1 = v => (Math.round(v * 10) / 10).toFixed(1), tw = v => v >= 10000 ? (v / 10000).toFixed(1) + ' 萬' : String(Math.round(v));
   const d = new Date(), p = n => String(n).padStart(2, '0');
   const lines = [`小園長 效能測試${aborted ? '（中途停止，只有一部分）' : ''}`, `日期時間：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`,
-    `裝置：${navigator.userAgent}`, `螢幕：${screen.width}×${screen.height}，網頁 ${innerWidth}×${innerHeight}，裝置像素比 ${window.devicePixelRatio}`, `總測試時間：${secs} 秒（每個角度 ${ptSec} 秒，影子每格重畫，手機鎖 30 fps）`, ''];
+    `地圖：${W.one ? '新（' + W.GROUND + ' 公尺）' : '舊'}`, `裝置：${navigator.userAgent}`, `螢幕：${screen.width}×${screen.height}，網頁 ${innerWidth}×${innerHeight}，裝置像素比 ${window.devicePixelRatio}`, `總測試時間：${secs} 秒（每個角度 ${ptSec} 秒，影子每格重畫，手機鎖 30 fps）`, ''];
   for (const g of ['hi', 'eco']){
     if (!P.res[g].length) continue;
     lines.push(`【${g === 'hi' ? '高畫質' : '省電'}】解析度倍數 ${P.dpr[g] != null ? P.dpr[g] : '-'}`);
-    for (const r of P.res[g]) lines.push(`${r.name}：平均 ${f1(r.fps)} fps，最差 1% ${f1(r.fps1)} fps，最長一格 ${Math.round(r.maxMs)} 毫秒，三角形 ${tw(r.tri)}，繪製 ${r.calls} 次`);
+    for (const r of P.res[g]) lines.push(`${r.name}：平均 ${f1(r.fps)} fps，最差 1% ${f1(r.fps1)} fps，最長一格 ${Math.round(r.maxMs)} 毫秒，三角形 ${tw(r.tri)}，繪製 ${r.calls} 次${r.pending ? '（開始量測時地圖仍在準備）' : ''}`);
     lines.push('');
   }
   lines.push('（三角形＝繪製指令送出的數量，含影子，也含同一種樹沒顯示的外形，所以比「面數報告」的有效三角形大。）');
