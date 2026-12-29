@@ -136,13 +136,20 @@ window.addEventListener('resize', () => { resize(); if (gesture) gBase(gesture);
 let W = null, PL = null, DN = null, BD = null;
 const mapLoad = document.createElement('div');
 mapLoad.hidden = true; mapLoad.setAttribute('role', 'status'); mapLoad.textContent = '正在準備地圖…';
-mapLoad.style.cssText = 'position:fixed;inset:0;z-index:12;place-items:center;background:#24333c;color:#fff;font-size:18px;pointer-events:none';
+mapLoad.style.cssText = 'position:fixed;inset:0;z-index:12;place-items:center;background:#24333c;color:#fff;font-size:18px';
 document.body.appendChild(mapLoad);
 const mapFocus = new THREE.Vector3();
-let toolOverview = false;
+let toolOverview = false, mapTransition = null;
+function showMapLoading(show){
+  if (mapLoad.hidden === !show) return;
+  mapLoad.hidden = !show;
+  mapLoad.style.display = show ? 'grid' : '';
+}
 const mapFar = () => toolOverview ? MAP_B.overviewFar : scene.fog.far;
 function buildIsland(seed){
   if (W && W.seed === seed) return;
+  mapTransition = null;
+  showMapLoading(false);
   if (BD){ scene.remove(BD.group); BD.dispose(); BD = null; }
   if (DN){ scene.remove(DN.group); DN.dispose(); DN = null; }
   if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
@@ -160,7 +167,18 @@ function buildIsland(seed){
   DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
   if (Q_CAPTURE){ cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)); updateCamera(); } else parkView(true);
   mapFocus.set(cam.tx, cam.ty, cam.tz);
-  W.prime(camera, mapFar(), mapFocus); PL.prime(camera, mapFar()); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
+  W.prime(camera, mapFar(), mapFocus);
+  if (W.one && !Q_CAPTURE){
+    // 涵蓋轉一圈、拉到最遠和入口周圍的平移，並預留手機轉橫式的視野。
+    const t = Math.tan(camera.fov * Math.PI / 360);
+    const wide = Math.max(camera.aspect, MAP_B.startupAspect);
+    const radius = MAP_B.fogMax * Math.hypot(1, t, t * wide) + BC.far + MAP_B.startupPan;
+    mapTransition = { kind: 'entry', warm: { x: cam.tx, z: cam.tz, radius } };
+    showMapLoading(true);
+  } else {
+    PL.prime(camera, mapFar());
+    W.stats.readyAt = Math.round(performance.now());
+  }
   shDirty = true;
 }
 const islandR = () => W ? W.R : 2000;
@@ -451,6 +469,9 @@ mapCv.addEventListener('click', e => {   // 用 click（不用 pointerup）：�
   const p = PK.map.pick(W, e.clientX, e.clientY); if (!p) return;
   closeMap(); stopFollow(); cam.hold = false; flyTo(p);
   if (W.one){
+    if (Math.hypot(cam.anim.to.tx - cam.tx, cam.anim.to.tz - cam.tz) >= MAP_B.jumpLoadDistance){
+      mapTransition = { kind: 'jump' };
+    }
     Object.assign(cam, cam.anim.to, { anim: null, back: null });
     cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
     shDirty = true;
@@ -1514,7 +1535,8 @@ function frame(now){
     if (W.one){
       mapFocus.set(cam.tx, cam.ty, cam.tz);
       if (W.update(camera, mapFar(), mapFocus)) shDirty = true;
-      if (PL && PL.update(camera, mapFar(), Q_CAPTURE ? MAP_B.captureSliceMs : MAP_B.sliceMs)) shDirty = true;
+      const limit = mapTransition ? MAP_B.loadSliceMs : Q_CAPTURE ? MAP_B.captureSliceMs : MAP_B.sliceMs;
+      if (PL && PL.update(camera, mapFar(), limit, false, mapTransition?.warm)) shDirty = true;
     } else {
       const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
       if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
@@ -1523,13 +1545,17 @@ function frame(now){
     if (BD && BD.update(camera, dt, lightMin(), lightSt.night, clockT)) shDirty = true;   // 建築燈光、直升機班次（跟著畫面時間）
   }
   if (PT && PT.ph === 'run') shDirty = true;   // 效能測試：影子每格都重畫（最重的情況）
-  const loadingMap = W?.one && PL?.treePending() > 0;
-  const showMapLoad = !Q_CAPTURE && loadingMap;
-  if (mapLoad.hidden === !!showMapLoad){
-    mapLoad.hidden = !showMapLoad;
-    mapLoad.style.display = showMapLoad ? 'grid' : '';
+  if (mapTransition){
+    const entry = mapTransition.kind === 'entry';
+    if (entry ? PL.stats.warmPending > 0 : PL.treePending() > 0){
+      showMapLoading(true);
+      return;
+    }
+    if (entry) W.stats.readyAt = Math.round(performance.now());
+    mapTransition = null;
+    showMapLoading(false);
   }
-  if (loadingMap || (Q_CAPTURE && W?.one && PL?.pending())){ if (Q_CAPTURE) capTick(); return; }
+  if (Q_CAPTURE && W?.one && PL?.pending()){ capTick(); return; }
   shadowTick();
   renderer.render(scene, camera);
   if (PT && PT.ph === 'run') ptSample(now);

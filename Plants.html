@@ -525,6 +525,7 @@ function build(W, opt){
     return K.one.map(part => {
       const m = mk(part.geo.clone(), part.mat, capacity, shadow, shadow ? part.depth : null, K.nv);
       m.name = K.key + (shadow ? ':oneShadow' : ':one');
+      m.userData.mapPart = K.tree ? 'trees' : K.key;
       return m;
     });
   }
@@ -808,7 +809,7 @@ function build(W, opt){
   const candidateBoxes = [];
   let oneJob = null, viewKey = '', onePending = 0, treePending = 0;
 
-  function selectChunks(camera, far){
+  function selectChunks(camera, far, warm){
     if (!candidateBoxes.length){
       for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++){
         const x = -HALF + i * CHK, z = -HALF + j * CHK;
@@ -834,7 +835,10 @@ function build(W, opt){
         + ((axis.z > 0 ? min.z : max.z) - cp.z) * axis.z;
       const visible = depth <= far && view.intersectsBox(box);
       const c = getChunk(i, j);
+      const padX = warm ? Math.max(min.x - warm.x, warm.x - max.x, 0) : 0;
+      const padZ = warm ? Math.max(min.z - warm.z, warm.z - max.z, 0) : 0;
       c.d = d; c.inView = visible;
+      c.warm = !!warm && padX * padX + padZ * padZ <= warm.radius * warm.radius;
       if (visible || d < G.low) list.push(c);
       c.need = d < G.ground ? 3 : d < G.low ? 2 : 1;
       c.lod = d < LD.ground ? 3 : d < LD.near ? 2 : d < LD.mid ? 1 : 0;
@@ -856,13 +860,13 @@ function build(W, opt){
     return { c, gen: run() };
   }
 
-  function updateOne(camera, far, limit = MB.sliceMs, prime = false){
+  function updateOne(camera, far, limit = MB.sliceMs, prime = false, warm){
     if (!Number.isFinite(far)) far = MB.fogMax;
     _cam = camera;
-    const { list, work: todo } = selectChunks(camera, far);
+    const { list, work: todo } = selectChunks(camera, far, warm);
     const start = performance.now();
     const rank = c => {
-      if (c.done === 0 && c.inView) return 0;
+      if (c.done === 0 && (c.inView || c.warm)) return 0;
       if (c.done < c.need && c.d < MB.prefetch) return 1;
       if (!c.big && c.inView) return 2;
       return c.done === 0 && c.d < MB.prefetch ? 1 : 3;
@@ -870,7 +874,7 @@ function build(W, opt){
     todo.sort((a, b) => rank(a) - rank(b) || a.d - b.d);
     let changed = false;
     for (const c of todo){
-      if (prime && (c.done > 0 || !c.inView)) continue;
+      if ((prime || warm) && (c.done > 0 || !(c.inView || c.warm))) continue;
       if (!prime && performance.now() - start >= limit) break;
       while (c.done < c.need || (c.inView && !c.big)){
         if (!oneJob || oneJob.c !== c){
@@ -879,7 +883,7 @@ function build(W, opt){
         }
         if (oneJob.gen.next().done){
           changed = true; c.oneJob = null; oneJob = null;
-          if (prime) break;
+          if (prime || warm) break;
         }
         if (!prime && performance.now() - start >= limit) break;
       }
@@ -888,8 +892,14 @@ function build(W, opt){
     if (prime) stats.firstTreesMs = spent;
     else if (changed){ stats.maxSlice = Math.max(stats.maxSlice, spent); if (stats.hist.length < 4000) stats.hist.push(spent); }
     treePending = list.filter(c => c.inView && c.done === 0).length;
+    if (warm){
+      stats.warmPending = todo.filter(c => c.done === 0 && (c.inView || c.warm)).length;
+      stats.warmTreeMs = (stats.warmTreeMs || 0) + spent;
+    }
     onePending = list.filter(c => c.inView && !c.big || c.done < c.need).length;
     stats.chunks = chunks.size;
+    // 進場遮住期間只算位置，全部準備好再寫入可繪製的實例。
+    if (warm && stats.warmPending > 0) return false;
     const sig = camera.matrixWorld.elements.join(',') + '|' + camera.projectionMatrix.elements.join(',') + '|' + far + '|' + eco;
     if (!changed && sig === viewKey) return false;
     viewKey = sig;
