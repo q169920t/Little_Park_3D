@@ -58,7 +58,7 @@ for (const gfx of ['hi', 'eco']){
       const tv = Math.tan(P.camera.fov * Math.PI / 360), th = tv * Math.max(0.3, 414 / 896);
       const over = Math.min(16000, Math.max(150, P.W.R * 1.08 / Math.min(tv * 1.25, th)));
       const v = PK.perf.VIEWS.find(v => v.name === name); if (!v) return false;   // --dir 量舊版時，舊版沒有的角度略過
-      const far = ((PK.budget.cam || {}).farSpan || 500) / (2 * tv * Math.min(1, 414 / 896));   // 玩家能拉到的最遠距離
+      const bc = PK.budget.cam || {}, far = Math.min(bc.farDist || Infinity, (bc.farSpan || 500) / (2 * tv * Math.min(1, 414 / 896)));   // 玩家能拉到的最遠距離
       const to = v.to(PK.perf.ctx(P.W, P.DN, P.BD, over, far));
       if (to.min !== undefined){ P.VIEW.lock = true; P.VIEW.min = to.min; delete to.min; } else P.VIEW.lock = false;   // 入口區的角度固定畫面時間，直升機才一定在畫面裡
       cam.anim = null; Object.assign(cam, to); cam.ty = Math.max(0, P.W.hAt(cam.tx, cam.tz));

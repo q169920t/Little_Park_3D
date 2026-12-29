@@ -162,7 +162,7 @@ let camLimit = true;   // ☰「鏡頭限制（測試）」；不記住，重新
 const limited = () => camLimit && !Q_CAPTURE && !Q_LOOK && !PT;
 const camMaxSpan = () => BC.farSpan;   // 最遠看到多寬（公尺）：之後由任務章節決定
 const spanK = () => 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(1, vw / Math.max(1, vh));   // 距離 × 這個數＝畫面短邊看到幾公尺
-const farDist = () => camMaxSpan() / spanK();
+const farDist = () => Math.min(BC.farDist, camMaxSpan() / spanK());
 function camRange(fol){
   if (!limited()) return { lo: DIST_MIN, hi: DIST_MAX };
   const n = fol ? BC.follow : BC.near, hi = farDist();

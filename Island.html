@@ -60,9 +60,9 @@ PK.budget = {
   },
   // 鏡頭縮放範圍（Game.html「鏡頭」）：span＝畫面短邊看得到幾公尺（鏡頭中心點那個距離上），換算成距離後再和 dist（公尺）取大的
   cam: {
-    near: { span: 8.4, dist: 15 },     // 最近（一般）
+    near: { span: 8.4, dist: 40 },     // 最近（一般）；2026-12-29 使用者試手感：15 → 40
     follow: { span: 5, dist: 12 },     // 最近（跟隨恐龍時）
-    farSpan: 500,                      // 最遠；之後由任務章節決定（Game.html 的 camMaxSpan）
+    farSpan: 500, farDist: 400,        // 最遠：看到的寬度（之後由任務章節決定，Game.html 的 camMaxSpan）和距離，取小的；farDist 2026-12-29 使用者試手感加的
     fly: { dist: 400, k: 0.6 },        // 鏡頭距離超過 min(dist, 最遠距離×k) 時，點地面會飛過去
     over: 0.08,                        // 雙指拉過頭最多超出 8%
     panOver: 0.12,                     // 平移拉過頭：最多超出畫面短邊的 12%
