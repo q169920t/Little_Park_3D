@@ -52,12 +52,13 @@ for (const gfx of ['hi', 'eco']){
   await pg.addInitScript(g => localStorage.setItem('little-park-settings', JSON.stringify({ gfx: g, fps: false })), gfx);
   if (quick) await pg.addInitScript(() => {
     const frames = new Map();
-    let id = 0;
+    let id = 0, clock = 0;
     window.requestAnimationFrame = f => { frames.set(++id, f); return id; };
     window.cancelAnimationFrame = h => frames.delete(h);
     window.measureFrame = () => {
       const run = [...frames.values()]; frames.clear();
-      for (const f of run) f(performance.now());
+      clock = Math.max(performance.now(), clock + 40);
+      for (const f of run) f(clock);
     };
   });
   await pg.goto(url + (quick ? '&capture=1' : ''));
@@ -88,15 +89,34 @@ for (const gfx of ['hi', 'eco']){
           for (let i = 0; i < 4; i++) P.PL.update(P.camera, 1e9);
         }
         for (let n = 0; n < 40 && !P.DN.ready; n++) P.DN.update(P.camera, 0, 0, 50);
-        window.measureFrame(); window.measureFrame();
+        const render = P.renderer.render;
+        try {
+          P.renderer.render = () => {};
+          window.measureFrame(); window.measureFrame();
+        } finally {
+          P.renderer.render = render;
+        }
       }
       return true;
     }, { name, quick });
     if (!has) continue;
     const left = quick ? await pg.evaluate(() => window.__park.W.pending() + window.__park.PL.pending()) : await settle();
-    const r = await pg.evaluate(g => { const P = window.__park; const r = window.PK.perf.measure(P.renderer, P.scene, P.camera, g); r.visible = P.PL.stats.visible; return r; }, gfx);
+    const r = await pg.evaluate(({ gfx, quick, split }) => {
+      const P = window.__park, renderer = P.renderer;
+      // 固定角度只量送出的面數和指令次數，縮小像素寫入可減少軟體繪圖等待。
+      const box = renderer.getScissor(new THREE.Vector4()), wasOn = renderer.getScissorTest();
+      if (quick){ renderer.setScissor(0, 0, 1, 1); renderer.setScissorTest(true); }
+      try {
+        const r = PK.perf.measure(renderer, P.scene, P.camera, gfx, split);
+        r.visible = P.PL.stats.visible;
+        return r;
+      } finally {
+        if (quick){ renderer.setScissor(box); renderer.setScissorTest(wasOn); }
+      }
+    }, { gfx, quick, split: process.argv.includes('--split-map') && name === '最遠低角度' });
     r.pending = left;
     out[gfx].views[name] = r;
+    if (arg('--json')) fs.writeFileSync(arg('--json'), JSON.stringify(out, null, 1));
     if (arg('--shots')) { fs.mkdirSync(arg('--shots'), { recursive: true }); await pg.addStyleTag({ content: '#modal{display:none!important}' }); await pg.screenshot({ path: path.join(arg('--shots'), `${gfx}-${name}${mapSuffix()}.png`) }); }
   }
   // 地形近看截圖：每種地形各一張（只在 --shots 時）

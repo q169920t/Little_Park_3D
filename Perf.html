@@ -16,7 +16,7 @@ function meshTris(m){
   const v = m.userData.vars || 1;
   return { all, eff: all / v };
 }
-function measure(renderer, scene, camera, gfx){
+function measure(renderer, scene, camera, gfx, splitMap = false){
   const info = renderer.info, auto = info.autoReset; info.autoReset = false;
   const objs = [];
   scene.traverse(o => { if ((o.isMesh || o.isPoints || o.isLine) && o.geometry) objs.push(o); });
@@ -44,6 +44,14 @@ function measure(renderer, scene, camera, gfx){
     res.cats[c] = r;
     res.total.calls += r.calls + r.sCalls; res.total.tri += r.tri + r.sTri; res.total.effTri += r.effTri + r.sEffTri;
     res.total.sCalls += r.sCalls; res.total.sTri += r.sTri;
+  }
+  if (splitMap){
+    res.mapParts = {};
+    for (const part of ['ground', 'trees', 'boulder', 'log']){
+      objs.forEach((o, i) => { o.visible = vis[i] && o.userData.mapPart === part; });
+      const frame = pass(true);
+      res.mapParts[part] = frame;
+    }
   }
   objs.forEach((o, i) => { o.visible = vis[i]; });
   pass(true);   // 全部放回來重畫一遍，影子快取也恢復成完整的
