@@ -21,6 +21,14 @@ const SKEY = 'little-park-settings';
    ?min=360      截圖模式的固定畫面時間（一天中的第幾分鐘，預設 600＝10:00）；只在 ?capture=1 時有效
    ?weather=overcast  陰天燈光預設（太陽變弱、天空灰白、霧變濃），只給驗收用，不是正式天氣系統 */
 const QP = new URLSearchParams(location.search);
+const MAP_KEY = 'little-park-map';
+const MAP_MODE = (() => {
+  const requested = QP.get('map');
+  if (requested === 'one' || requested === 'old') return requested;
+  try { return localStorage.getItem(MAP_KEY) === 'one' ? 'one' : 'old'; } catch (e) { return 'old'; }
+})();
+const MAP_CELL = Number(QP.get('cell'));
+const MAP_B = PK.budget.map;
 const Q_SEED = Math.floor(+QP.get('seed')) > 0 ? Math.min(2147483646, Math.floor(+QP.get('seed'))) : 0;
 const Q_CAPTURE = QP.get('capture') === '1', Q_STATS = QP.get('stats') === '1', Q_NOLOGIN = !!Q_SEED || Q_CAPTURE;
 if (Q_CAPTURE) document.body.classList.add('capture');
@@ -126,20 +134,32 @@ window.addEventListener('resize', () => { resize(); if (gesture) gBase(gesture);
 /* ================= 小島：地形與水（Island.html）、植被（Plants.html） =================
    島完全由 seed 決定；同一個 seed 已經蓋好就不重蓋。 */
 let W = null, PL = null, DN = null, BD = null;
+const mapLoad = document.createElement('div');
+mapLoad.hidden = true; mapLoad.setAttribute('role', 'status'); mapLoad.textContent = '正在準備地圖…';
+mapLoad.style.cssText = 'position:fixed;inset:0;z-index:12;place-items:center;background:#24333c;color:#fff;font-size:18px;pointer-events:none';
+document.body.appendChild(mapLoad);
+const mapFocus = new THREE.Vector3();
+let toolOverview = false;
+const mapFar = () => toolOverview ? MAP_B.overviewFar : scene.fog.far;
 function buildIsland(seed){
   if (W && W.seed === seed) return;
   if (BD){ scene.remove(BD.group); BD.dispose(); BD = null; }
   if (DN){ scene.remove(DN.group); DN.dispose(); DN = null; }
   if (PL){ scene.remove(PL.group); PL.dispose(); PL = null; }
   if (W){ scene.remove(W.group); W.dispose(); W = null; }
-  W = PK.island.build(seed); scene.add(W.group);
+  W = PK.island.build(seed, { map: MAP_MODE, cell: MAP_CELL }); scene.add(W.group);
   W.setEco(SET.gfx === 'eco');
   BD = PK.buildings.build(W, { eco: SET.gfx === 'eco', touch: TOUCHDEV, px: () => renderer.domElement.height }); scene.add(BD.group);   // 建築：遊客中心、圍欄、停機坪＋小屋、直升機（先蓋，植物要避開）
-  PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside, excludeBig: BD.bigExclude }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
+  const keepTree = (x, z) => {
+    const { area, edge } = BD.site;
+    return (Math.abs(x - area.x) < area.half + 25 && Math.abs(z - area.z) < area.half + 25) || Math.hypot(x - edge.x, z - edge.z) < 75;
+  };
+  PL = PK.plants.build(W, { eco: SET.gfx === 'eco', exclude: BD.inside, excludeBig: BD.bigExclude, keepTree }); scene.add(PL.group);   // 植物：鏡頭附近的區塊才種
   DN = PK.dinos.build(W, PL, { eco: SET.gfx === 'eco', touch: TOUCHDEV }); scene.add(DN.group);   // 恐龍：三角龍 3 隻、腕龍 1 隻
   DN.obs.push(...BD.obs);   // 腕龍不能穿過遊客中心、停機坪、小屋
   if (Q_CAPTURE){ cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)); updateCamera(); } else parkView(true);
-  W.prime(camera); PL.prime(camera); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
+  mapFocus.set(cam.tx, cam.ty, cam.tz);
+  W.prime(camera, mapFar(), mapFocus); PL.prime(camera, mapFar()); W.stats.readyAt = Math.round(performance.now());   // 從打開網頁到看見島花了多久（量測用）
   shDirty = true;
 }
 const islandR = () => W ? W.R : 2000;
@@ -240,7 +260,12 @@ function updateCamera(){
   if (Math.abs(camera.near - nr) > nr * 0.05 || Math.abs(camera.far - fr) > fr * 0.05){ camera.near = nr; camera.far = fr; camera.updateProjectionMatrix(); }
   camera.updateMatrixWorld();
   const fk = lightSt ? lightSt.fk : 1;
-  scene.fog.near = Math.max(120, cam.dist * 0.9) * fk; scene.fog.far = Math.max(900, cam.dist * 3.2) * fk;
+  if (W?.one){
+    scene.fog.far = toolOverview ? mapFar() : Math.min(MAP_B.fogMax, Math.max(MAP_B.fogMin, cam.dist * MAP_B.fogScale));
+    scene.fog.near = toolOverview ? Math.max(MAP_B.fogNear, cam.dist * MAP_B.fogNearScale) : Math.max(MAP_B.fogNear, Math.min(MAP_B.fogMax * 0.5, cam.dist * MAP_B.fogNearScale) * fk);
+  } else {
+    scene.fog.near = Math.max(120, cam.dist * 0.9) * fk; scene.fog.far = Math.max(900, cam.dist * 3.2) * fk;
+  }
 }
 // 看得到整座島的距離（玩家拉不到這麼遠，只給效能量測比較用）
 function overDist(){
@@ -424,6 +449,11 @@ $id('mapX').addEventListener('click', closeMap);
 mapCv.addEventListener('click', e => {   // 用 click（不用 pointerup）：關掉地圖後不會再點到底下的按鈕
   const p = PK.map.pick(W, e.clientX, e.clientY); if (!p) return;
   closeMap(); stopFollow(); cam.hold = false; flyTo(p);
+  if (W.one){
+    Object.assign(cam, cam.anim.to, { anim: null, back: null });
+    cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz));
+    shDirty = true;
+  }
 });
 window.addEventListener('keydown', e => { if (e.key === 'Escape' && mapOpen) closeMap(); });
 // 看建築：每按一次依序飛到 遊客中心 → 圍欄大門 → 停機坪（事先調好的角度，方向用入口區算）
@@ -539,6 +569,7 @@ function menuHtml(){
     mi('gfx', '🌴', '畫質', `<span class="gq"><i${SET.gfx !== 'eco' ? ' class="on"' : ''}>高</i><i${SET.gfx === 'eco' ? ' class="on"' : ''}>省電</i></span>`) +
     mi('fps', '⏱️', '顯示 fps', `<span class="sw${SET.fps ? ' on' : ''}"></span>`) +
     (PK.isDev ? mi('art', '🎨', '美術（測試）', `<span class="gq"><i${PK.art !== 'clay' ? ' class="on"' : ''}>舊</i><i${PK.art === 'clay' ? ' class="on"' : ''}>黏土</i></span>`) : '') +
+    (PK.isDev ? mi('mapmode', '🗺️', '地圖（測試）', `<span class="gq"><i${MAP_MODE === 'old' ? ' class="on"' : ''}>舊</i><i${MAP_MODE === 'one' ? ' class="on"' : ''}>新</i></span>`) : '') +
     mi('time', '🌅', '畫面時間（測試）', `<span style="opacity:.7;font-size:12px">${VIEW.lock ? hmMin(VIEW.min) : '跟著遊戲'}</span>`) +
     (PK.isDev ? mi('camlim', '🔒', '鏡頭限制（測試）', `<span class="sw${camLimit ? ' on' : ''}"></span>`) : '') +
     (PK.isDev ? mi('perf', '📊', '面數報告（測試）') + mi('ptest', '⏱️', '效能測試（測試）', '<span style="opacity:.7;font-size:12px">約 5 分鐘</span>') : '') +
@@ -548,7 +579,9 @@ function menuHtml(){
 // 面數報告（只在測試網址）：現在這個畫面的三角形與繪製次數，分類列出，含影子重畫那一格
 function perfCard(){
   const r = PK.perf.measure(renderer, scene, camera, SET.gfx);
-  openModal(`<h2>面數報告</h2><p class="sm-p">目前畫風：${PK.art === 'clay' ? '黏土' : '舊（低多邊形）'}</p>${PK.perf.html(r)}<div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => { c.querySelector('[data-a="x"]').onclick = closeModal; });
+  const count = PL?.stats.visible;
+  const plants = count ? `<p class="sm-p">樹 ${count.trees} 棵 · 矮植物 ${count.low} 株 · 地面小物 ${count.small} 件 · 大石頭及倒木 ${count.rocks} 件</p>` : '';
+  openModal(`<h2>面數報告</h2><p class="sm-p">目前畫風：${PK.art === 'clay' ? '黏土' : '舊（低多邊形）'}</p>${plants}${PK.perf.html(r)}<div class="row"><button class="btn" data-a="x">關閉</button></div>`, c => { c.querySelector('[data-a="x"]').onclick = closeModal; });
 }
 function drawMenu(){ if (!mainMenu.hidden) mainMenu.innerHTML = menuHtml(); }
 function openMenu(){
@@ -565,6 +598,11 @@ mainMenu.addEventListener('click', e => {
   const k = b.dataset.k;
   if (k === 'gfx'){ SET.gfx = SET.gfx === 'eco' ? 'hi' : 'eco'; setSave(); applyGfx(); drawMenu(); toast(SET.gfx === 'eco' ? '省電畫質：解析度和影子降低，比較不燙' : '高畫質', false, 2600); return; }
   if (k === 'art'){ try { localStorage.setItem(PK.clay.KEY, PK.art === 'clay' ? 'old' : 'clay'); } catch (e) {} const u = new URL(location.href); u.searchParams.delete('art'); location.replace(u.toString()); return; }   // 切換美術：存選擇、重新整理（兩套畫法不同時在記憶體）
+  if (k === 'mapmode'){
+    const mode = MAP_MODE === 'one' ? 'old' : 'one', url = new URL(location.href);
+    try { localStorage.setItem(MAP_KEY, mode); url.searchParams.delete('map'); } catch (e) { url.searchParams.set('map', mode); }
+    location.replace(url.toString()); return;
+  }
   if (k === 'camlim'){ camLimit = !camLimit; cam.chk = BC.back; drawMenu(); return; }
   if (k === 'fps'){ SET.fps = !SET.fps; setSave(); $id('fps').hidden = !SET.fps; drawMenu(); return; }
   closeMenu();
@@ -585,7 +623,7 @@ const PT_SETTLE_MIN = 1500, PT_SETTLE_MAX = 15000;
 let ptSec = 20;
 function ptConfirm(){
   if (PT) return;
-  openModal(`<h2>效能測試</h2><p>會自動跑完「高畫質」和「省電」各 6 個角度，約 5 分鐘。測試中畫面會自己轉動，<b>請不要碰螢幕</b>，也不要切到別的程式。</p><p>測試不會改存檔，結束後畫質、鏡頭都會回到原本的樣子。</p>
+  openModal(`<h2>效能測試</h2><p>會自動跑完「高畫質」和「省電」各 ${PK.perf.VIEWS.filter(v => v.test).length} 個角度，約 5 分鐘。測試中畫面會自己轉動，<b>請不要碰螢幕</b>，也不要切到別的程式。</p><p>測試不會改存檔，結束後畫質、鏡頭都會回到原本的樣子。</p>
     <div class="row"><button class="btn" data-a="x">取消</button><button class="btn primary" data-a="ok">開始</button></div>`, c => {
     c.querySelector('[data-a="x"]').onclick = closeModal;
     c.querySelector('[data-a="ok"]').onclick = () => { closeModal(); ptStart(); };
@@ -1472,12 +1510,25 @@ function frame(now){
   // 補地形塊和種植物共用每格畫面的時間（先補地形，剩下的給植物，植物至少留 1.2 毫秒）
   if (W){
     if (W.setShadow(cam.dist < PK.budget.terrain.shadowDist)) shDirty = true;
-    const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
-    if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
+    if (W.one){
+      mapFocus.set(cam.tx, cam.ty, cam.tz);
+      if (W.update(camera, mapFar(), mapFocus)) shDirty = true;
+      if (PL && PL.update(camera, mapFar(), Q_CAPTURE ? MAP_B.captureSliceMs : MAP_B.sliceMs)) shDirty = true;
+    } else {
+      const b0 = performance.now(); if (W.update(camera, W.sliceMs())) shDirty = true;
+      if (PL && PL.update(camera, Math.max(1.2, W.sliceMs() - (performance.now() - b0)))) shDirty = true;
+    }
     if (DN && DN.update(camera, dt, clockT, 1.5)) shDirty = true;
     if (BD && BD.update(camera, dt, lightMin(), lightSt.night, clockT)) shDirty = true;   // 建築燈光、直升機班次（跟著畫面時間）
   }
   if (PT && PT.ph === 'run') shDirty = true;   // 效能測試：影子每格都重畫（最重的情況）
+  const loadingMap = W?.one && PL?.treePending() > 0;
+  const showMapLoad = !Q_CAPTURE && loadingMap;
+  if (mapLoad.hidden === !!showMapLoad){
+    mapLoad.hidden = !showMapLoad;
+    mapLoad.style.display = showMapLoad ? 'grid' : '';
+  }
+  if (loadingMap || (Q_CAPTURE && W?.one && PL?.pending())){ if (Q_CAPTURE) capTick(); return; }
   shadowTick();
   renderer.render(scene, camera);
   if (PT && PT.ph === 'run') ptSample(now);
@@ -1499,6 +1550,7 @@ function capTick(){
 }
 // 固定鏡頭用：直接設定鏡頭（看的中心點馬上貼地，不用等慢慢跟上）；準備好旗標重新等
 function capView(v){
+  toolOverview = W.one && !!v.overview;
   stopFollow(); cam.anim = null; cam.back = null; cam.chk = 0; cam.hold = false;
   Object.assign(cam, { tx: v.tx, tz: v.tz, dist: v.dist, yaw: v.yaw, pitch: v.pitch, lift: v.lift || 0 });
   clampCam(); cam.ty = Math.max(0, W.hAt(cam.tx, cam.tz)) + cam.lift;
@@ -1528,7 +1580,7 @@ if (Q_CAPTURE){ VIEW.lock = true; VIEW.min = Q_MIN; }
 { const rem = Q_NOLOGIN ? null : readRem(); if (rem) startPlayer(rem); else { buildIsland(S.seed); parkView(true); if (!Q_NOLOGIN) showLogin(); } updateHud(); }
 requestAnimationFrame(t => { lastT = t; fpsT = t; requestAnimationFrame(frame); });
 // 給本機測試用：查看目前狀態（不影響遊戲）
-window.__park = { buildIsland, capView, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, parkView, camRange, groundAt, openMap, closeMap, get mapOpen(){ return mapOpen; } };
+window.__park = { buildIsland, capView, setToolOverview: value => { toolOverview = W?.one && value; }, ptStart, followDino, stopFollow, pickDino, get follow(){ return follow; }, get PT(){ return PT; }, scene, camera, sun, get S(){ return S; }, get W(){ return W; }, get PL(){ return PL; }, get DN(){ return DN; }, get BD(){ return BD; }, SV, cam, VIEW, serialize, migrate, renderer, parkView, camRange, groundAt, openMap, closeMap, get mapOpen(){ return mapOpen; } };
 })();
 </script>
 </body>

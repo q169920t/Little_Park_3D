@@ -883,14 +883,16 @@ function windPatch(m, amp, flutter, leaf){
   return m;
 }
 const MATS = {};
-function matsOf(si){
-  if (MATS[si]) return MATS[si];
+function matsOf(si, fresh = false){
+  if (!fresh && MATS[si]) return MATS[si];
   const amp = LAYER[SPECIES[si].id] === 'mid' ? 0.0045 : 0.0011, A = atlasOf(si);
-  return MATS[si] = {
+  const mats = {
     bark: windPatch(new THREE.MeshLambertMaterial({ map: barkTex(si) }), amp, false, false),
     leaf: windPatch(new THREE.MeshLambertMaterial({ map: A.tex, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true }), amp, true, true),
     leafD: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: A.tex, alphaTest: 0.5 })
   };
+  if (!fresh) MATS[si] = mats;
+  return mats;
 }
 const _m4 = new THREE.Matrix4(), _v = new V3(), _n = new V3(), _c = new THREE.Color();
 // 把一組卡片（FOLD 或花果卡）烘進同一個網格

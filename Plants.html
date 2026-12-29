@@ -362,12 +362,68 @@ function variantize(m){
   m.customProgramCacheKey = () => k0() + 'var';
   return m;
 }
+// 用一個頂點槽讀對應外形的資料。每棵只提交一款模型的頂點，影子用同一份資料。
+function onePart(geos, mat, depth, faceLimit, label){
+  const expanded = geos.map(g => g.index ? g.toNonIndexed() : g);
+  const count = Math.max(...expanded.map(g => g.attributes.position.count));
+  if (count / 3 > faceLimit) console.warn('[單一地圖] 模型超過面數預算', label, count / 3);
+  const slots = ['position', 'normal', 'uv', 'color', 'aCen'];
+  const width = count * slots.length, values = new Float32Array(width * geos.length * 4);
+  expanded.forEach((g, i) => {
+    slots.forEach((name, slot) => {
+      const attr = g.attributes[name];
+      if (!attr) return;
+      for (let v = 0; v < attr.count; v++){
+        const dest = (i * width + v * slots.length + slot) * 4;
+        const out = attr.array.subarray(v * attr.itemSize, (v + 1) * attr.itemSize);
+        values.set(out, dest);
+      }
+    });
+    if (g !== geos[i]) g.dispose();
+  });
+  const texture = new THREE.DataTexture(values, width, geos.length, THREE.RGBAFormat, THREE.FloatType);
+  texture.needsUpdate = true;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  const u = new Float32Array(count);
+  for (let v = 0; v < count; v++) u[v] = (v * slots.length + 0.5) / width;
+  geo.setAttribute('mapSlot', new THREE.BufferAttribute(u, 1));
+  const radius = Math.max(...geos.map(g => { g.computeBoundingSphere(); return g.boundingSphere.radius + g.boundingSphere.center.length(); }));
+  const patch = material => {
+    const compile = material.onBeforeCompile, cache = material.customProgramCacheKey.bind(material);
+    material.onBeforeCompile = (shader, renderer) => {
+      compile(shader, renderer);
+      shader.uniforms.mapVertices = { value: texture };
+      let src = shader.vertexShader.replace('attribute vec3 aCen;', '');
+      for (const chunk of ['uv_vertex', 'color_vertex', 'beginnormal_vertex', 'begin_vertex']){
+        const code = THREE.ShaderChunk[chunk].replace(/\bMAP_UV\b/g, 'uv');
+        src = src.replace('#include <' + chunk + '>', code);
+      }
+      // 色彩結構的 .color、貼圖結構的 .uv 不屬於頂點輸入。
+      const vars = ['onePos', 'oneNormal', 'oneUV', 'oneColor', 'oneCenter'];
+      for (let i = 0; i < slots.length; i++) src = src.replace(new RegExp('(?<![.\\w])' + slots[i] + '\\b', 'g'), vars[i]);
+      const input = vars.map((name, i) => {
+        const suffix = i === 2 ? 'xy' : 'xyz';
+        const type = i === 2 ? 'vec2' : 'vec3';
+        return type + ' ' + name + ' = texture2D(mapVertices, vec2(mapSlot + ' + i + '.0 / ' + width + '.0, row)).' + suffix + ';';
+      });
+      if (!geos[0].attributes.color) input[3] = 'vec3 oneColor = vec3(1.0);';
+      shader.vertexShader = 'attribute float mapSlot;\nattribute float iVar;\nuniform sampler2D mapVertices;\n'
+        + src.replace('void main() {', 'void main() {\nfloat row = (iVar + 0.5) / ' + geos.length + '.0;\n' + input.join('\n'));
+    };
+    material.customProgramCacheKey = () => cache() + '|one|' + width + '|' + geos.length;
+  };
+  patch(mat); if (depth) patch(depth);
+  return { geo, mat, depth, radius, texture, submitted: count / 3 };
+}
+
 let barkDepth = null;   // 近處樹幹的影子材質（要和樹幹一樣認得 aVar／iVar）
 const B = PK.budget;
 
 /* ---------- 種到島上（鏡頭附近的區塊） ---------- */
 const stageOf = layer => layer === 'tall' || layer === 'mid' ? 1 : layer === 'low' || layer === 'water' ? 2 : 3;
 function build(W, opt){
+  const one = W.one, MB = B.map, sampleHeight = one ? W.oldHeight : W.hAt;
   const PB = B.plants, CHK = PB.chunk, HALF = W.HALF, CELL = W.CELL, NC = Math.round(W.SIZE / CHK), CPT = CHK / CELL, M = CPT + 1, DN = CHK / 5;   // 一塊 32×32 格；每 5 公尺一個描述格（16×16）
   const group = new THREE.Group(); group.userData.cat = 'plants';
   const mats = {}; for (const k in WIND) mats[k] = plantMat(WIND[k], k === 'ground' || k === 'low');   // 草與矮植物會被直升機的氣流吹倒
@@ -378,6 +434,14 @@ function build(W, opt){
   variantize(barkDepth);
   SPECIES.forEach((sp, si) => {
     const NV = 3, nears = [], mids = [];
+    if (one && sp.big){
+      const variants = Array.from({ length: NV }, (_, v) => sp.build(rng(1000 + si * 31 + v), sp.key === 'boulder' ? 1 : 0, v).geo);
+      const depth = sp.shadow ? new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }) : null;
+      const parts = [onePart(variants, plantMat(0, false), depth, MB.rockFaces, sp.key)];
+      kinds.push({ key: sp.key, layer: sp.layer, big: true, shadow: sp.shadow, nv: NV, one: parts });
+      variants.forEach(g => g.dispose());
+      return;
+    }
     for (let v = 0; v < NV; v++){
       nears.push(sp.build(rng(1000 + si * 31 + v), 1, v));
       if (sp.layer !== 'ground' || sp.mid) mids.push(sp.build(rng(1000 + si * 31 + v), 0, v));
@@ -392,7 +456,22 @@ function build(W, opt){
   const T = PK.trees, FAR_LEAF = 32, FAR_BARK = +(new URLSearchParams(location.search).get('fb') || 12);   // 遠級樹：只畫樹葉，葉片約 32 面
   const gradeMats = Mt => { if (Mt.graded) return Mt; Mt.graded = true; const g = PLANT_RULES; Mt.leaf.color.multiply(new THREE.Color().setRGB(...g.leafGrade)); Mt.bark.color.multiply(new THREE.Color().setRGB(...g.barkGrade)); return Mt; };   // 每種樹的材質只調一次
   T.SPECIES.forEach((sp, si) => {
-    const Mt = gradeMats(T.mats(si)); variantize(Mt.bark); variantize(Mt.leaf); variantize(Mt.leafD);
+    const Mt = gradeMats(T.mats(si, one));
+    if (one){
+      const variants = Array.from({ length: T.VARIANTS }, (_, v) => T.bake(si, v, MB.treeFaces));
+      const crowns = Array.from({ length: T.VARIANTS }, (_, v) => T.bake(si, v, T.NEAR).crown);
+      const barkShadow = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      const parts = [
+        onePart(variants.map(t => t.bark), Mt.bark, barkShadow, MB.treeFaces, sp.name),
+        onePart(variants.map(t => t.leaf), Mt.leaf, Mt.leafD, MB.treeFaces, sp.name)
+      ];
+      for (const [v, tree] of variants.entries()) PK.perf.warn(nm(sp.id, v, '單一'), tree.tris, MB.treeFaces);
+      const triangles = parts.reduce((n, part) => n + part.submitted, 0);
+      PK.perf.warn(sp.id + ' 單一繪製', triangles, MB.treeFaces);
+      kinds.push({ key: sp.id, layer: T.LAYER[sp.id], nv: T.VARIANTS, one: parts, crowns, tree: true, shadow: true });
+      return;
+    }
+    variantize(Mt.bark); variantize(Mt.leaf); variantize(Mt.leafD);
     const A = [], Bk = [], Fr = [], FB = [];
     for (let v = 0; v < T.VARIANTS; v++){
       A.push(T.bake(si, v, T.NEAR)); Bk.push(T.bake(si, v, T.MID));
@@ -408,16 +487,27 @@ function build(W, opt){
   });
   // 枯立木（3%）：沿用龍腦香的樹幹與粗枝（同一套 bake，不要葉片），4 種外形併成一組；近／中／遠三級，只有近級投影
   {
-    const si = T.index('dipt'), Mt = gradeMats(T.mats(si)), A = [], Bk = [], FB = [], crowns = [];
+    const si = T.index('dipt'), Mt = gradeMats(T.mats(si, one)), A = [], Bk = [], FB = [], crowns = [];
+    if (one){
+      for (let v = 0; v < T.VARIANTS; v++){
+        const original = T.bake(si, v, T.NEAR).bark;
+        original.computeBoundingBox(); crowns.push({ y: 0, h: original.boundingBox.max.y });
+        A.push(T.bake(si, v, MB.treeFaces).bark);
+      }
+      const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      kinds.push({ key: 'snag', layer: 'tall', nv: T.VARIANTS, tree: true, shadow: true, crowns,
+        one: [onePart(A, Mt.bark, depth, MB.treeFaces, '枯立木')] });
+    } else {
     for (let v = 0; v < T.VARIANTS; v++){
       const a = T.bake(si, v, T.NEAR).bark, b = T.bake(si, v, T.MID).bark, f = T.bake(si, v, 30).bark, g = f.clone();
       g.setIndex(new THREE.BufferAttribute(f.index.array.slice(0, Math.min(f.index.count, FAR_BARK * 3)), 1));
       A.push(a); Bk.push(b); FB.push(g); a.computeBoundingBox(); crowns.push({ y: 0, h: a.boundingBox.max.y });
     }
     kinds.push({ key: 'snag', layer: 'tall', nv: T.VARIANTS, near: [{ geo: mergeGeos(A), mat: Mt.bark, depth: barkDepth }], mid: [{ geo: mergeGeos(Bk), mat: Mt.bark, depth: null }], farT: [{ geo: mergeGeos(FB), mat: Mt.bark, depth: null }], crowns, far: '#6B6358', tree: true });
+    }
   }
   const byKey = {}; kinds.forEach(k => { byKey[k.key] = k; k.stage = stageOf(k.layer); });
-  const farCol = {}; kinds.forEach(K => { if (K.crowns) farCol[K.key] = new THREE.Color(K.far); });
+  const farCol = {}; kinds.forEach(K => { if (K.far) farCol[K.key] = new THREE.Color(K.far); });
   const m4 = new THREE.Matrix4(), mf = new THREE.Matrix4(), pos = new V3(), sc = new V3(), q = new THREE.Quaternion(), e = new THREE.Euler(), cl = new THREE.Color();
 
   /* ---------- 網格（每種植物、每一級一個，一次畫完） ---------- */
@@ -426,12 +516,25 @@ function build(W, opt){
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
     if (nv) geo.setAttribute('iVar', new THREE.InstancedBufferAttribute(new Float32Array(n), 1));
     m.count = 0; m.visible = false; m.frustumCulled = false; m.castShadow = !!shadow; m.receiveShadow = true;
-    if (nv > 1) m.userData.vars = nv;   // 幾種外形併在一起（量面數時扣掉沒用到的）
+    if (nv > 1 && !geo.hasAttribute('mapSlot')) m.userData.vars = nv;   // 幾種外形併在一起（量面數時扣掉沒用到的）
     if (depth) m.customDepthMaterial = depth;
     group.add(m); return m;
   };
   const mkAll = (K, parts, n, shadow, lv) => parts.map((pt, i) => { const m = mk(pt.geo, pt.mat, n, shadow, pt.depth, K.nv); m.name = K.key + ':' + lv + i; return m; });
+  function oneMeshes(K, shadow, capacity){
+    return K.one.map(part => {
+      const m = mk(part.geo.clone(), part.mat, capacity, shadow, shadow ? part.depth : null, K.nv);
+      m.name = K.key + (shadow ? ':oneShadow' : ':one');
+      return m;
+    });
+  }
   for (const K of kinds){
+    if (K.one){
+      K.draw = oneMeshes(K, false, 128);
+      if (K.shadow) K.drawShadow = oneMeshes(K, true, 128);
+      K.radius = Math.max(...K.one.map(p => p.radius));
+      continue;
+    }
     const cap = PB.cap[K.layer];
     K.cap = cap;
     K.nearM = mkAll(K, K.near, cap, !!K.tree || !!K.shadow, 'near');   // 影子只給近級的樹；中級、遠級的樹和所有低矮植物都不投影
@@ -499,9 +602,9 @@ function build(W, opt){
     const ck = cj * 100000 + ci, hit = rawCache.get(ck); if (hit !== undefined) return hit;
     const x = -HALF + (ci + 0.5) * TC + (hq(ci, cj, 1) - 0.5) * 2 * GR.jitter, z = -HALF + (cj + 0.5) * TC + (hq(ci, cj, 2) - 0.5) * 2 * GR.jitter;
     let out = null;
-    const h = W.hAt(x, z);
+    const h = sampleHeight(x, z);
     if (h >= 0.5){
-      const h1 = W.hAt(x + 2.5, z), h2 = W.hAt(x - 2.5, z), h3 = W.hAt(x, z + 2.5), h4 = W.hAt(x, z - 2.5);
+      const h1 = sampleHeight(x + CELL, z), h2 = sampleHeight(x - CELL, z), h3 = sampleHeight(x, z + CELL), h4 = sampleHeight(x, z - CELL);
       const sl = (Math.max(h, h1, h2, h3, h4) - Math.min(h, h1, h2, h3, h4)) / 5;
       if (sl <= 0.8){
         W.info(x, z, h, sl, GI); GI.h = h; GI.sl = sl; GI.cl = W.clump(x, z);
@@ -539,10 +642,10 @@ function build(W, opt){
     if (finCache.size > 60000) finCache.clear();
     finCache.set(ck, out); return out;
   }
-  function* grow(c, stage){
+  function* grow(c, stage, onlyBig = false, includeAll = false){
     const r = rng(seedOf(c, stage)), S = {};
     const lerpH = (hr, u) => hr[0] + (hr[1] - hr[0]) * u;
-    function plant(k, x, z, y, s, tilt, H, wide, tint){
+    function plant(k, x, z, y, s, tilt, H, wide, tint, sourceHeight){
       if (EXC && EXC(x, z)) return;   // 建築、走道、圍欄柱底下不種（1-B）
       const K = byKey[k], vi = Math.floor(r() * K.nv);
       if (K.big && EXB && EXB(x, z)) return;   // 大石頭、倒木不放在恐龍活動範圍（恐龍腳底只看地面高度，不會繞石頭）
@@ -554,16 +657,20 @@ function build(W, opt){
         if (at(c, x, z).wd < 9){   // 離水近才逐點精確查（5 公尺格在河邊太粗）；遠的不用查
           for (let q = 0; q < 5 && !wet; q++){
             const px = x + (q === 1 ? rad : q === 2 ? -rad : 0), pz = z + (q === 3 ? rad : q === 4 ? -rad : 0), w = W.waterAt(px, pz);
-            if (w.t && w.lv > W.hAt(px, pz) + 0.02) wet = true;
+            if (w.t && w.lv > sampleHeight(px, pz) + 0.02) wet = true;
           }
         }
         [I.h, I.wt, I.wl, I.zn, I.f, I.wd, I.sl, I.isl, I.cl] = sv;   // at() 共用同一個物件，還給呼叫端原本的值
         if (wet) return;
       }
+      const ry = r() * 6.283, rx = tilt ? (r() - 0.5) * tilt : 0, rz = tilt ? (r() - 0.5) * tilt : 0;
+      const sx = sxz * (0.9 + r() * 0.2), sz = sxz * (0.9 + r() * 0.2);
+      // 用舊抽樣結果決定是否出現，最後才把底座移到畫面上的新地面。
+      if (one && stage === 3 && !includeAll && !!K.big !== onlyBig) return;
+      if (one && k !== 'weed') y += W.hAt(x, z) - (sourceHeight ?? hLocal(c, x, z));
       const C = S[k] || (S[k] = { m: [], f: [], c: [], v: [], fc: [] });
-      const ry = r() * 6.283;
-      e.set(tilt ? (r() - 0.5) * tilt : 0, ry, tilt ? (r() - 0.5) * tilt : 0, 'YXZ'); q.setFromEuler(e);
-      pos.set(x, y, z); sc.set(sxz * (0.9 + r() * 0.2), sy, sxz * (0.9 + r() * 0.2));
+      e.set(rx, ry, rz, 'YXZ'); q.setFromEuler(e);
+      pos.set(x, y, z); sc.set(sx, sy, sz);
       m4.compose(pos, q, sc); for (let t = 0; t < 16; t++) C.m.push(m4.elements[t]);
       // 每棵的色差（第 5 步）：只看位置雜湊（不看亂數流順序）。亮度 ±8%、色相約 ±3%（紅藍通道反向各 ±10%）；再乘上這一層的「偏黃偏灰」色調（PLANT_RULES.grade）
       const GD = PLANT_RULES.grade[K.gradeKey || K.layer] || PLANT_RULES.grade.low, qx = Math.floor(x * 4), qz = Math.floor(z * 4);
@@ -586,7 +693,7 @@ function build(W, opt){
       for (let gj = 0; gj < CPC; gj++) for (let gi = 0; gi < CPC; gi++){
         const t = cellTree(c.i * CPC + gi, c.j * CPC + gj); if (!t || t.age !== 'dead') continue;
         const ci = c.i * CPC + gi, cj = c.j * CPC + gj, n = 1 + (hq(ci, cj, 21) < 0.5 ? 1 : 0);
-        for (let q = 0; q < n; q++){ const a = hq(ci, cj, 22 + q) * 6.283, d = 3 + hq(ci, cj, 24 + q) * 8, px = t.x + Math.cos(a) * d, pz = t.z + Math.sin(a) * d, h = W.hAt(px, pz); if (h > 0.6) plant('log', px, pz, h - 0.05, 0.9 + hq(ci, cj, 26 + q) * 0.4, 0.12); }
+        for (let q = 0; q < n; q++){ const a = hq(ci, cj, 22 + q) * 6.283, d = 3 + hq(ci, cj, 24 + q) * 8, px = t.x + Math.cos(a) * d, pz = t.z + Math.sin(a) * d, h = sampleHeight(px, pz); if (h > 0.6) plant('log', px, pz, h - 0.05, 0.9 + hq(ci, cj, 26 + q) * 0.4, 0.12, undefined, undefined, undefined, h); }
       }
     }
     for (let gz = 0; gz < CPT; gz++){
@@ -642,7 +749,7 @@ function build(W, opt){
     }
     // 整理成固定長度的陣列
     for (const k in S){ const C = S[k], n = C.c.length / 3; S[k] = { m: new Float32Array(C.m), f: new Float32Array(C.f), c: new Float32Array(C.c), v: new Float32Array(C.v), fc: new Float32Array(C.fc), n }; stats.plants += n; }
-    c.st[stage] = S;
+    if (onlyBig) c.big = S; else c.st[stage] = S;
   }
   function* work(c, need){
     if (!c.hs) yield* prep(c);
@@ -694,12 +801,167 @@ function build(W, opt){
     stats.chunks = chunks.size;
     return changed;
   }
+  const view = new THREE.Frustum(), viewProj = new THREE.Matrix4(), sphere = new THREE.Sphere();
+  const axis = new THREE.Vector3(), center = new THREE.Vector3();
+  const ecoKeep = (x, z) => (opt?.keepTree && opt.keepTree(x, z))
+    || PK.util.hash(Math.round(x * 1000), Math.round(z * 1000), W.seed) < MB.ecoTrees;
+  const candidateBoxes = [];
+  let oneJob = null, viewKey = '', onePending = 0, treePending = 0;
+
+  function selectChunks(camera, far){
+    if (!candidateBoxes.length){
+      for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++){
+        const x = -HALF + i * CHK, z = -HALF + j * CHK;
+        // 包住樹冠往區塊外伸的範圍，不能在視野邊緣切掉樹。
+        const margin = CHK / 2;
+        const box = new THREE.Box3(new THREE.Vector3(x - margin, MB.plantY[0], z - margin),
+          new THREE.Vector3(x + CHK + margin, MB.plantY[1], z + CHK + margin));
+        candidateBoxes.push({ i, j, x, z, box });
+      }
+    }
+    const cp = camera.position;
+    viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    view.setFromProjectionMatrix(viewProj);
+    camera.getWorldDirection(axis);
+    const G = PB.gen[eco ? 'eco' : 'hi'], LD = B.lod[eco ? 'eco' : 'hi'];
+    const dy = Math.max(0, cp.y - W.hAt(cp.x, cp.z)), list = [], work = [];
+    for (const { i, j, x, z, box } of candidateBoxes){
+      const { min, max } = box;
+      const dx = Math.max(x - cp.x, cp.x - (x + CHK), 0);
+      const dz = Math.max(z - cp.z, cp.z - (z + CHK), 0);
+      const d = Math.hypot(dx, dz, dy);
+      const depth = ((axis.x > 0 ? min.x : max.x) - cp.x) * axis.x + ((axis.y > 0 ? min.y : max.y) - cp.y) * axis.y
+        + ((axis.z > 0 ? min.z : max.z) - cp.z) * axis.z;
+      const visible = depth <= far && view.intersectsBox(box);
+      const c = getChunk(i, j);
+      c.d = d; c.inView = visible;
+      if (visible || d < G.low) list.push(c);
+      c.need = d < G.ground ? 3 : d < G.low ? 2 : 1;
+      c.lod = d < LD.ground ? 3 : d < LD.near ? 2 : d < LD.mid ? 1 : 0;
+      if (d > G.low + MB.prefetch && !c.oneJob){
+        c.hs = null; c.D = null;
+        if (c.done > 1){ c.st[2] = null; c.st[3] = null; c.done = 1; }
+      }
+      if (c.done < c.need || (visible && !c.big)) work.push(c);
+    }
+    return { list, work };
+  }
+
+  function jobFor(c, stage, big){
+    function* run(){
+      if (!c.D) yield* prep(c);
+      yield* grow(c, stage, big);
+      if (!big) c.done = stage;
+    }
+    return { c, gen: run() };
+  }
+
+  function updateOne(camera, far, limit = MB.sliceMs, prime = false){
+    if (!Number.isFinite(far)) far = MB.fogMax;
+    _cam = camera;
+    const { list, work: todo } = selectChunks(camera, far);
+    const start = performance.now();
+    const rank = c => {
+      if (c.done === 0 && c.inView) return 0;
+      if (c.done < c.need && c.d < MB.prefetch) return 1;
+      if (!c.big && c.inView) return 2;
+      return c.done === 0 && c.d < MB.prefetch ? 1 : 3;
+    };
+    todo.sort((a, b) => rank(a) - rank(b) || a.d - b.d);
+    let changed = false;
+    for (const c of todo){
+      if (prime && (c.done > 0 || !c.inView)) continue;
+      if (!prime && performance.now() - start >= limit) break;
+      while (c.done < c.need || (c.inView && !c.big)){
+        if (!oneJob || oneJob.c !== c){
+          // 暫停的工作留在該塊，鏡頭移動可先補新視野。
+          oneJob = c.oneJob || (c.oneJob = jobFor(c, c.done < c.need ? c.done + 1 : 3, c.done >= c.need));
+        }
+        if (oneJob.gen.next().done){
+          changed = true; c.oneJob = null; oneJob = null;
+          if (prime) break;
+        }
+        if (!prime && performance.now() - start >= limit) break;
+      }
+    }
+    const spent = performance.now() - start;
+    if (prime) stats.firstTreesMs = spent;
+    else if (changed){ stats.maxSlice = Math.max(stats.maxSlice, spent); if (stats.hist.length < 4000) stats.hist.push(spent); }
+    treePending = list.filter(c => c.inView && c.done === 0).length;
+    onePending = list.filter(c => c.inView && !c.big || c.done < c.need).length;
+    stats.chunks = chunks.size;
+    const sig = camera.matrixWorld.elements.join(',') + '|' + camera.projectionMatrix.elements.join(',') + '|' + far + '|' + eco;
+    if (!changed && sig === viewKey) return false;
+    viewKey = sig;
+    const startDraw = performance.now();
+    rebuild(list);
+    rebuildOne(list, far);
+    const drawMs = performance.now() - startDraw;
+    stats.rbMax = Math.max(stats.rbMax, drawMs); if (stats.rbHist.length < 4000) stats.rbHist.push(drawMs);
+    return true;
+  }
+
+  function rebuildOne(list, far){
+    const cp = _cam.position, gfx = eco ? 'eco' : 'hi';
+    const totals = { trees: 0, rocks: 0, low: 0, small: 0 };
+    for (const K of kinds){
+      if (!K.one){
+        const n = (K.nearM?.[0].count || 0) + (K.midM?.[0].count || 0);
+        totals[K.layer === 'ground' ? 'small' : 'low'] += n;
+        continue;
+      }
+      const groups = { draw: [], drawShadow: [] };
+      const shadowDist = K.tree ? MB.treeShadow[gfx] : MB.rockShadow[gfx];
+      for (const c of list){
+        if (!c.inView) continue;
+        const C = (K.big ? c.big : c.st[1])?.[K.key]; if (!C) continue;
+        for (let q = 0; q < C.n; q++){
+          const m = C.m, b = q * 16, x = m[b + 12], y = m[b + 13], z = m[b + 14];
+          if (eco && K.tree && !ecoKeep(x, z)) continue;
+          center.set(x, y, z);
+          const scale = Math.max(Math.hypot(m[b], m[b + 1], m[b + 2]), Math.hypot(m[b + 4], m[b + 5], m[b + 6]),
+            Math.hypot(m[b + 8], m[b + 9], m[b + 10]));
+          const radius = K.radius * scale;
+          sphere.set(center, radius);
+          const depth = axis.x * (x - cp.x) + axis.y * (y - cp.y) + axis.z * (z - cp.z);
+          if (depth - radius > far || !view.intersectsSphere(sphere)) continue;
+          const shadow = K.shadow && center.distanceToSquared(cp) < shadowDist * shadowDist;
+          groups[shadow ? 'drawShadow' : 'draw'].push({ C, q });
+          totals[K.tree ? 'trees' : 'rocks']++;
+        }
+      }
+      for (const field of ['draw', 'drawShadow']){
+        let meshes = K[field]; if (!meshes) continue;
+        const entries = groups[field], n = entries.length;
+        if (n > meshes[0].instanceMatrix.count){
+          for (const mesh of meshes){ group.remove(mesh); mesh.geometry.dispose(); mesh.dispose(); }
+          K[field] = meshes = oneMeshes(K, field === 'drawShadow', 2 ** Math.ceil(Math.log2(n)));
+        }
+        for (const m of meshes){
+          const variant = m.geometry.attributes.iVar;
+          for (let i = 0; i < n; i++){
+            const { C, q } = entries[i];
+            m.instanceMatrix.array.set(C.m.subarray(q * 16, q * 16 + 16), i * 16);
+            m.instanceColor.array.set(C.c.subarray(q * 3, q * 3 + 3), i * 3);
+            variant.array[i] = C.v[q];
+          }
+          m.count = n; m.visible = n > 0;
+          for (const [attr, length] of [[m.instanceMatrix, n * 16], [m.instanceColor, n * 3], [variant, n]]){
+            attr.updateRange.offset = 0; attr.updateRange.count = length; attr.needsUpdate = n > 0;
+          }
+        }
+      }
+    }
+    stats.visible = totals;
+  }
+
   const _o = { n: 0 };
   function rebuild(list){
     const cp = _cam.position, LD = B.lod[eco ? 'eco' : 'hi'];
     const nr2 = LD.near * LD.near, md2 = LD.mid * LD.mid, gr2 = LD.ground * LD.ground, nl2 = LD.lowNear * LD.lowNear, ml2 = LD.lowMid * LD.lowMid;
     const put = (ms, M, Cc, Cv, q, o) => { for (const m of ms){ m.instanceMatrix.array.set(M.subarray(q * 16, q * 16 + 16), o * 16); m.instanceColor.array.set(Cc.subarray(q * 3, q * 3 + 3), o * 3); m.geometry.attributes.iVar.array[o] = Cv[q]; } };
     for (const K of kinds){
+      if (K.one) continue;
       let nn = 0, nm_ = 0, nf = 0;
       const KL = K.lod ? K.lod[eco ? 'eco' : 'hi'] : null, cut = eco && (K.layer === 'ground' || K.layer === 'low') ? 0.55 : 1, st = K.stage, ground = K.layer === 'ground', tree = !!K.tree, capF = PB.cap.farTree;
       for (const c of list){
@@ -729,43 +991,50 @@ function build(W, opt){
     }
   }
   // 一開始：先把鏡頭腳下約 250 公尺（省電 150）內的種好，其餘邊走邊補
-  function prime(camera){
+  function prime(camera, far){
+    if (one){ updateOne(camera, far, 0, true); return; }
     const md = eco ? 150 : 250;
     for (let n = 0; n < 4; n++){ update(camera, 1e9, md); if (!pendingN && !cur) break; }
     update(camera, 0, md, true); stats.maxSlice = 0; stats.hist.length = 0; stats.built = 0;
   }
-  function setEco(v){ eco = !!v; sig = ''; }
+  function setEco(v){ eco = !!v; sig = ''; viewKey = ''; }
   function dispose(){
     // 樹木的網格和材質是 PK.trees 共用的快取，不在這裡丟掉
-    for (const K of kinds){ K.near.forEach(pt => pt.geo.dispose()); if (K.mid) K.mid.forEach(pt => pt.geo.dispose()); if (K.farT) K.farT.forEach(pt => pt.geo.dispose()); }
+    for (const K of kinds){
+      if (!K.one) continue;
+      for (const part of K.one){ part.geo.dispose(); part.texture.dispose(); part.mat.dispose(); if (part.depth) part.depth.dispose(); }
+      for (const mesh of [...K.draw, ...(K.drawShadow || [])]) mesh.geometry.dispose();
+    }
+    for (const K of kinds){ if (!K.near) continue; K.near.forEach(pt => pt.geo.dispose()); if (K.mid) K.mid.forEach(pt => pt.geo.dispose()); if (K.farT) K.farT.forEach(pt => pt.geo.dispose()); }
     for (const k in mats) mats[k].dispose();
     group.children.forEach(m => { if (m.dispose) m.dispose(); });
   }
   // 量測用：用同樣的規則把一塊種出來（不管先後順序，結果一樣）
   function debugChunk(i, j, stage){
     const c = { i, j, key: -1, x0: -HALF + i * CHK, z0: -HALF + j * CHK, done: 0, hs: null, D: null, st: [null, null, null, null] };
-    for (const _ of prep(c)); for (const _ of grow(c, stage)); const S = c.st[stage]; let n = 0, sum = 0;
+    for (const _ of prep(c)); for (const _ of grow(c, stage, false, true)); const S = c.st[stage]; let n = 0, sum = 0;
     for (const k in S){ n += S[k].n; for (let t = 0; t < S[k].m.length; t += 16) sum += S[k].m[t + 12] * 1.3 + S[k].m[t + 14] * 0.7; }
     return { n, sum: Math.round(sum * 1000) / 1000 };
   }
   // 景觀檢查用（tools/landscape/check-islands.mjs）：列出這一塊某階段每一棵的種類、位置、離地高度（x、y、z）、大小；只讀，不影響遊戲
   function debugList(i, j, stage){
     const c = { i, j, key: -1, x0: -HALF + i * CHK, z0: -HALF + j * CHK, done: 0, hs: null, D: null, st: [null, null, null, null] };
-    for (const _ of prep(c)); for (const _ of grow(c, stage)); const S = c.st[stage], out = [];
+    for (const _ of prep(c)); for (const _ of grow(c, stage, false, true)); const S = c.st[stage], out = [];
     for (const k in S){ const M = S[k].m; for (let q = 0; q < S[k].n; q++) out.push({ k, layer: byKey[k].layer, x: M[q * 16 + 12], y: M[q * 16 + 13], z: M[q * 16 + 14], s: M[q * 16 + 5] }); }
     return out;
   }
   // 恐龍用：這一塊裡所有樹的位置與高度（只看 seed 和塊座標，不管畫出來沒有，結果都一樣；和 debugChunk 同原則）。分段執行，最後 return 清單
   function* treeChunk(i, j){
+    const cached = one ? chunks.get(key(i, j))?.st[1] : null;
     const c = { i, j, key: -1, x0: -HALF + i * CHK, z0: -HALF + j * CHK, done: 0, hs: null, D: null, st: [null, null, null, null] };
-    yield* prep(c); const keep = stats.plants; yield* grow(c, 1); stats.plants = keep;
-    const S = c.st[1], out = [];
+    if (!cached){ yield* prep(c); const keep = stats.plants; yield* grow(c, 1); stats.plants = keep; }
+    const S = cached || c.st[1], out = [];
     for (const k in S){ const K = byKey[k]; if (!K.tree) continue; const C = S[k], M = C.m;
       for (let q = 0; q < C.n; q++){ const cr = K.crowns[C.v[q]], s = M[q * 16 + 5]; out.push({ x: M[q * 16 + 12], y: M[q * 16 + 13], z: M[q * 16 + 14], h: (cr.y + cr.h) * s, key: k }); } }
     return out;
   }
   setEco(eco);
-  return { group, update, prime, setEco, dispose, stats, treeChunk, debugList, pending: () => pendingN + (cur ? 1 : 0), debugChunk, get total(){ return stats.plants; } };
+  return { group, update: one ? updateOne : update, prime, setEco, dispose, stats, treeChunk, debugList, treePending: () => treePending, pending: () => one ? onePending : pendingN + (cur ? 1 : 0), debugChunk, get total(){ return stats.plants; } };
 }
 PK.plants = { build, SPECIES };
 })();

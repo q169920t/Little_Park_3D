@@ -99,7 +99,8 @@ const VIEWS = [
   { name: '夜晚入口區近看', to: c => ({ dist: 85, pitch: 0.38, ...c.entry, min: 1290 }) },
   // 新角度一律加在最後面：地形細節會受上一個角度影響，插在中間會讓後面舊角度的數字變動
   { name: '最遠園區總覽', to: c => ({ dist: c.far, pitch: 0.68, ...c.entry }) },
-  { name: '最遠低角度', test: 1, to: c => ({ dist: c.far, pitch: 0.22, ...c.entry }) }
+  { name: '最遠低角度', test: 1, to: c => ({ dist: c.far, pitch: 0.22, ...c.entry }) },
+  { name: '最遠低角度，森林最密處', test: 1, to: c => ({ dist: c.far, pitch: 0.22, ...c.forest }) }
 ];
 // over＝看得到全島的距離（玩家拉不到，只給量測比較用）；far＝玩家能拉到的最遠距離
 const ctx = (W, DN, BD, over, far) => { const f = forestCenter(W), fd = DN.focus(0), fb = DN.focus(1), fe = BD.focus('entry'), fp = BD.focus('pad');
